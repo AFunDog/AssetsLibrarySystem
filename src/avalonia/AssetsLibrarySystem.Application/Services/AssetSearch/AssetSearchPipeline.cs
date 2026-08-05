@@ -98,10 +98,26 @@ public sealed class AssetSearchPipeline : IAssetSearchPipeline
         var embeddingModelKey = searchModels.EmbeddingModelKey;
 
         var records = await VectorRecordRepository.LoadAsync(embeddingModelKey, ct).ConfigureAwait(false);
-        EnsureRecordsAvailable(records, "当前没有可检索的素材描述。");
+        if (records.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"当前没有可检索的素材描述。向量模型 {embeddingModelKey} 下无任何向量，请先在素材库中生成描述并完成向量化。");
+        }
 
         var filteredRecords = AssetFormatResolver.Filter(records, formatResolution.AssetFormat);
-        EnsureRecordsAvailable(filteredRecords, "未找到符合条件的素材。");
+        if (filteredRecords.Count == 0)
+        {
+            // 常见原因：更换 embedding 模型/维度后未为新模型重新向量化，
+            // 旧模型下的向量不会被新模型检索到。给出类型分布帮助定位。
+            var availableTypes = records
+                .Select(record => record.AssetType)
+                .Where(type => !string.IsNullOrWhiteSpace(type))
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(type => type, StringComparer.Ordinal);
+            var typeSummary = availableTypes.Any() ? string.Join("、", availableTypes) : "(无)";
+            throw new InvalidOperationException(
+                $"未找到符合条件的素材。向量模型 {embeddingModelKey} 下仅有类型：{typeSummary}；若缺少所需类型，请先在素材库中为该类型素材生成描述并完成向量化（更换模型后需重新向量化）。");
+        }
 
         var queryVectorResponse = await QueryEmbeddingClient
             .EmbedQueryAsync(request.BackendBaseUrl, parameters.Query, searchModels, ct)
