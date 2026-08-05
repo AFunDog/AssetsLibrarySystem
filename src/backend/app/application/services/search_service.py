@@ -94,7 +94,13 @@ class SearchService:
         import dashscope
 
         candidates = payload.candidates
-        descriptions = [candidate.description for candidate in candidates]
+        # 防御：描述文本为空的候选用占位符替代（保持索引对齐），
+        # 避免 DashScope 对空字符串报 "text input should not be empty" 400。
+        # 正常数据应由 C# 管道层过滤，这里仅作最后防线。
+        descriptions = [
+            (candidate.description or "").strip() or "（该素材暂无描述文本）"
+            for candidate in candidates
+        ]
         logger.info(
             "重排序请求: model=%s, query_len=%s, candidates=%s",
             payload.model,

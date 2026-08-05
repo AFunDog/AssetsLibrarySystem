@@ -69,6 +69,18 @@ public sealed class VectorRecordRepositoryCacheTests : IAsyncDisposable
         insertAsset.Parameters.AddWithValue("$uid", $"asset-{assetId}");
         await insertAsset.ExecuteNonQueryAsync(CancellationToken.None);
 
+        // 描述行：LoadCoreAsync 需要非空描述文本才能构造可检索记录
+        // （空文本向量会在加载时被过滤，防止空串进入重排序 API）
+        await using (var insertDescription = connection.CreateCommand())
+        {
+            insertDescription.CommandText = """
+                INSERT INTO asset_descriptions (asset_id, asset_type, description)
+                VALUES ($id, '图片', '{"整体": {"text": "测试素材描述文本"}}');
+                """;
+            insertDescription.Parameters.AddWithValue("$id", assetId);
+            await insertDescription.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+
         await using var command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO asset_description_vectors

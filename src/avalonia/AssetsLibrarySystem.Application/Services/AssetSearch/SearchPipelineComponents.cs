@@ -377,6 +377,14 @@ public sealed class VectorRecordRepository : IVectorRecordRepository
                     : context.PrimaryText;
             }
 
+            // 描述文本为空的向量记录属于脏数据（如描述生成失败写入空 JSON）：
+            // 无法参与检索展示，且会把空字符串传给重排序 API 导致 DashScope 400。
+            // 直接过滤，避免污染候选集。
+            if (string.IsNullOrWhiteSpace(segmentText))
+            {
+                continue;
+            }
+
             records.Add(new LocalVectorRecord(
                 AssetUid: reader.GetString(1),
                 AngleType: angleType,
