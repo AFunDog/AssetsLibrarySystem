@@ -42,7 +42,9 @@ public partial class QuickSearchWindow : Window
             return;
         }
 
-        // Hide();
+        // 焦点离开快速检索窗（切到其他窗口/点击桌面）时自动隐藏，
+        // 与常见快捷搜索工具（如 PowerToys Run）行为一致
+        Hide();
     }
 
     private void CloseWindow_Click(object? sender, RoutedEventArgs e)

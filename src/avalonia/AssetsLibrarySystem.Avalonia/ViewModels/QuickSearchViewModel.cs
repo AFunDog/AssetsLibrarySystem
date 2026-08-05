@@ -1,3 +1,4 @@
+using System;
 using System.Collections.ObjectModel;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -251,6 +252,20 @@ public partial class QuickSearchViewModel : ObservableObject
         try
         {
             var path = Path.GetFullPath(result.AssetPath);
+
+            // 视频剪辑片段结果：优先用 ffplay 打开并跳转到命中时间点
+            if (result.IsSegmentResult
+                && result.StartTime is double startTime
+                && string.Equals(result.AssetType, "视频剪辑", StringComparison.Ordinal))
+            {
+                if (TryPlaySegmentWithFfplay(path, startTime, result))
+                {
+                    return;
+                }
+
+                // ffplay 不可用时回退到资源管理器定位
+            }
+
             Log.Information("用户点击搜索结果定位到资源管理器: assetName={AssetName}, assetPath={AssetPath}", result.AssetName, path);
             var startInfo = new ProcessStartInfo
             {
@@ -275,6 +290,31 @@ public partial class QuickSearchViewModel : ObservableObject
         {
             SearchStatus = $"定位失败：{ex.Message}";
             Log.Error(ex, "资源管理器定位失败: assetName={AssetName}", result.AssetName);
+        }
+    }
+
+    /// <summary>用 ffplay 打开视频并从指定秒数开始播放；成功返回 true。</summary>
+    private bool TryPlaySegmentWithFfplay(string path, double startTime, AssetSearchDocument result)
+    {
+        try
+        {
+            var startArgument = startTime.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = "ffplay",
+                Arguments = $"-autoexit -ss {startArgument} \"{path}\"",
+                UseShellExecute = false,
+                CreateNoWindow = false,
+            };
+            Process.Start(startInfo);
+            SearchStatus = $"正在播放片段（{result.SegmentTimeLabel}）：{result.AssetName}";
+            Log.Information("已用 ffplay 打开视频片段: assetName={AssetName}, start={Start}s, path={Path}", result.AssetName, startArgument, path);
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            Log.Warning("ffplay 启动失败，回退到资源管理器: assetName={AssetName}, error={Error}", result.AssetName, ex.Message);
+            return false;
         }
     }
 
