@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -189,8 +190,107 @@ public sealed class PythonModelService : IBackendModelClient
 
     private static JsonElement? SafeJson(dynamic value)
     {
-        if (value == null)
+        if (value is null)
             return null;
-        return JsonSerializer.SerializeToElement(value.AsManagedObject(typeof(object)));
+
+        var pyValue = value as PyObject;
+        if (pyValue is null)
+        {
+            return JsonSerializer.SerializeToElement(value);
+        }
+
+        if (pyValue.IsNone())
+        {
+            return null;
+        }
+
+        return JsonSerializer.SerializeToElement(ConvertPyValue(pyValue));
+    }
+
+    /// <summary>
+    /// 把 Python 值递归转成可 JSON 序列化的托管对象。
+    /// 不能用 AsManagedObject(typeof(object))：它对 PyDict 返回包装对象本身，
+    /// 序列化时遇到 Handle(IntPtr) 抛 "Serialization and deserialization of 'System.IntPtr' is not supported"。
+    /// </summary>
+    private static object? ConvertPyValue(PyObject value)
+    {
+        if (value.IsNone())
+        {
+            return null;
+        }
+
+        if (PyDict.IsDictType(value))
+        {
+            var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+            using var dict = new PyDict(value);
+            foreach (PyObject item in dict.Items())
+            {
+                using var tuple = new PyTuple(item);
+                var key = tuple[0].As<string>();
+                result[key] = ConvertPyValue(tuple[1]);
+            }
+
+            return result;
+        }
+
+        if (PyList.IsListType(value))
+        {
+            var result = new List<object?>();
+            using var list = new PyList(value);
+            foreach (PyObject item in list)
+            {
+                result.Add(ConvertPyValue(item));
+            }
+
+            return result;
+        }
+
+        if (PyTuple.IsTupleType(value))
+        {
+            var result = new List<object?>();
+            using var tuple = new PyTuple(value);
+            for (var index = 0; index < tuple.Length(); index++)
+            {
+                result.Add(ConvertPyValue(tuple[index]));
+            }
+
+            return result;
+        }
+
+        // Python bool 是 int 子类，必须先于 PyInt 判断；Python.NET 无 PyBool 类，
+        // 用 builtins.bool 类型检查
+        using (var builtins = Py.Import("builtins"))
+        using (var boolType = builtins.GetAttr("bool"))
+        {
+            if (value.IsInstance(boolType))
+            {
+                return value.As<bool>();
+            }
+        }
+
+        if (PyInt.IsIntType(value))
+        {
+            return value.As<long>();
+        }
+
+        if (PyFloat.IsFloatType(value))
+        {
+            return value.As<double>();
+        }
+
+        if (PyString.IsStringType(value))
+        {
+            return value.As<string>();
+        }
+
+        // 兜底：其他类型按 Python.NET 默认转换，失败时返回 null 而非抛异常
+        try
+        {
+            return value.AsManagedObject(typeof(object));
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 }
