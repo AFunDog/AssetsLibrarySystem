@@ -2,6 +2,7 @@ __pycache__
 dist/
 
 .venv/
+.venv-omnishotcut/
 node_modules/
 
 *.egg-info/
