@@ -381,6 +381,28 @@ public sealed class StructuredDescriptionHelperTests
     }
 
     [Fact]
+    public void IsRangeCovered_AdjacentBoundaryMustNotCountAsCovered()
+    {
+        // 回归:段覆盖 0~360.5s 时,不能把 [360, 720] 误判为已覆盖
+        // （旧实现"存在相交段即 true",末段 end=360.5>360 导致误判）
+        var doc = """
+            {
+              "整体": {"text": "t", "tags": []},
+              "segments": [
+                { "start_time": 0.0, "end_time": 180.0, "整体": {"text": "a", "tags": []} },
+                { "start_time": 180.0, "end_time": 360.5, "整体": {"text": "b", "tags": []} }
+              ]
+            }
+            """;
+
+        Assert.False(StructuredDescriptionHelper.IsRangeCovered(doc, 360.0, 720.0));
+        Assert.False(StructuredDescriptionHelper.IsRangeCovered(doc, 1080.0, 1420.0));
+        // 已覆盖范围仍应判定为 true
+        Assert.True(StructuredDescriptionHelper.IsRangeCovered(doc, 0.0, 360.0));
+        Assert.True(StructuredDescriptionHelper.IsRangeCovered(doc, 180.0, 300.0));
+    }
+
+    [Fact]
     public void MergeClipSegments_ReplacesByStartTimeAndKeepsExisting()
     {
         const string incoming = """

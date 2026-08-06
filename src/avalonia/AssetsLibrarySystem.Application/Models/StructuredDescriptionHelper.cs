@@ -574,11 +574,15 @@ public static string ExtractPrimaryText(string? rawDescription)
     {
         var root = ParseJsonObject(description);
         var segments = root?["segments"] as JsonArray;
-        if (segments is null)
+        if (segments is null || segments.Count == 0)
         {
             return false;
         }
 
+        // 语义:范围 [rangeStart, rangeEnd] 必须被已有段完整覆盖(允许小间隙),
+        // 而不是"存在与范围相交的段"——后者会把相邻边界(如末段 360.5s)误判为
+        // 已覆盖 360~720,导致后续批次被跳过。
+        var intervals = new List<(double Start, double End)>();
         foreach (var segment in segments)
         {
             if (segment is not JsonObject segmentObject)
@@ -588,21 +592,48 @@ public static string ExtractPrimaryText(string? rawDescription)
 
             var start = GetDouble(segmentObject, "start_time", 0.0);
             var end = GetDouble(segmentObject, "end_time", start);
+            intervals.Add((start, end));
+        }
 
-            if (rangeStart is not null && end <= rangeStart.Value)
-            {
-                continue;
-            }
+        if (intervals.Count == 0)
+        {
+            return false;
+        }
 
-            if (rangeEnd is not null && start >= rangeEnd.Value)
-            {
-                continue;
-            }
-
+        // 未指定边界时视为覆盖（调用方语义：已有分割结果即可复用）
+        if (rangeStart is null && rangeEnd is null)
+        {
             return true;
         }
 
-        return false;
+        intervals.Sort((a, b) => a.Start.CompareTo(b.Start));
+
+        var rangeStartValue = rangeStart ?? intervals.Min(i => i.Start);
+        var rangeEndValue = rangeEnd ?? intervals.Max(i => i.End);
+        const double tolerance = 1e-6;
+        const double gapTolerance = 1.0; // 允许段间 ≤1s 的间隙（浮点/帧边界）
+
+        var coveredEnd = rangeStartValue;
+        foreach (var (start, end) in intervals)
+        {
+            if (end <= coveredEnd + tolerance)
+            {
+                continue;
+            }
+
+            if (start > coveredEnd + gapTolerance)
+            {
+                break; // 出现不可忽略的空隙 → 未覆盖
+            }
+
+            coveredEnd = Math.Max(coveredEnd, end);
+            if (coveredEnd >= rangeEndValue - tolerance)
+            {
+                return true;
+            }
+        }
+
+        return coveredEnd >= rangeEndValue - tolerance;
     }
 
     /// <summary>
