@@ -737,14 +737,18 @@ public static string ExtractPrimaryText(string? rawDescription)
             }
 
             var incomingStart = GetDouble(incomingSegment, "start_time", 0.0);
+            // 按时间最接近的段替换（容差 1.0s 内），而非第一个容差内命中：
+            // 相邻骨架段可能仅差 0.5s（批间重叠），先命中会把文本合并到错误的段上
             var replacedIndex = -1;
+            var bestDelta = double.MaxValue;
             for (var i = 0; i < merged.Count; i++)
             {
                 var existingStart = GetDouble(merged[i], "start_time", 0.0);
-                if (Math.Abs(existingStart - incomingStart) < 1.0)
+                var delta = Math.Abs(existingStart - incomingStart);
+                if (delta < bestDelta && delta < 1.0)
                 {
+                    bestDelta = delta;
                     replacedIndex = i;
-                    break;
                 }
             }
 

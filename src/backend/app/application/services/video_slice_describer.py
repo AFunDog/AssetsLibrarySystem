@@ -206,10 +206,16 @@ class VideoSliceDescriber:
         cumulative_summary = ""
         fallback_count: list[int] = [0]
         for i, scene in enumerate(scenes):
-            # 应用重叠：起点向前延伸，终点向后延伸，不超出视频边界
+            # 应用重叠：起点向前延伸，终点向后延伸，不超出视频边界。
+            # 外部已确认时间点（external_scenes）不扩展：骨架段边界已精确落库，
+            # 扩展会让输出 start_time 与骨架错位，导致 C# 侧按时间 merge 匹配失败。
             overlap = self._overlap_seconds
-            overlap_start = max(0.0, scene.start_sec - overlap)
-            overlap_end = min(video_duration, scene.end_sec + overlap)
+            if external_scenes is not None:
+                overlap_start = scene.start_sec
+                overlap_end = scene.end_sec
+            else:
+                overlap_start = max(0.0, scene.start_sec - overlap)
+                overlap_end = min(video_duration, scene.end_sec + overlap)
             if overlap_end <= overlap_start:
                 overlap_start = scene.start_sec
                 overlap_end = max(scene.end_sec, scene.start_sec + 0.1)

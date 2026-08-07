@@ -249,8 +249,9 @@ class VideoSliceDescriberTestCase(unittest.IsolatedAsyncioTestCase):
         # 单片段也走片段描述路径（不退化 _describe_single）
         self.assertIn("整体", result)
         self.assertEqual(len(result["segments"]), 1)
-        self.assertEqual(result["segments"][0]["start_time"], 4.5)  # 5.0 - 0.5 重叠
-        self.assertEqual(result["segments"][0]["end_time"], 8.5)  # 8.0 + 0.5 重叠
+        # 外部已确认时间点不扩展重叠：输出严格回填骨架时间戳（保证 C# 侧 merge 精确匹配）
+        self.assertEqual(result["segments"][0]["start_time"], 5.0)
+        self.assertEqual(result["segments"][0]["end_time"], 8.0)
 
 
 if __name__ == "__main__":

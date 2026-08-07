@@ -184,7 +184,8 @@ public sealed class AssetDescriptionService : IAssetDescriptionService
         var existing = await Store.TryGetAsync(asset.DatabaseId, ct).ConfigureAwait(false);
         var existingJson = existing?.Description;
 
-        // 已有分割结果且（无范围或范围已覆盖）→ 幂等跳过
+        // 已有分割结果、范围已覆盖 → 幂等跳过（SplitOnlyAsync 只负责分割，
+        // 空文本段由 DescribeClipAsync 的缺失检查补齐，此处不关心文本）
         var alreadySplit = StructuredDescriptionHelper.GetSegmentCount(existingJson) > 0
             && (rangeStart is null || StructuredDescriptionHelper.IsRangeCovered(existingJson, rangeStart, rangeEnd));
         if (alreadySplit)
@@ -216,7 +217,8 @@ public sealed class AssetDescriptionService : IAssetDescriptionService
         CancellationToken ct,
         Action<int>? progress = null)
     {
-        // 已有片段且（无范围或范围已覆盖）→ 直接复用
+        // 已有片段且（无范围或范围已覆盖）→ 直接复用骨架，不重新分割
+        // （缺失文本的段由 DescribeClipAsync 的缺失检查负责补齐，这里只关心时间覆盖）
         if (StructuredDescriptionHelper.GetSegmentCount(existingJson) > 0
             && (rangeStart is null || StructuredDescriptionHelper.IsRangeCovered(existingJson, rangeStart, rangeEnd)))
         {
