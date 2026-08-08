@@ -18,6 +18,14 @@ internal static class RuntimePathHelper
 #if DEBUG
         return Path.GetFullPath(Path.Combine(SharedDataPathHelper.GetRepositoryRoot(), "data"));
 #else
+        // Release 在仓库内运行时优先使用仓库 data（与 Debug 一致，避免读到空库）；
+        // 独立部署（无 src/backend 标志）时 GetRepositoryRoot 回退到程序目录，行为不变
+        var repositoryData = Path.GetFullPath(Path.Combine(SharedDataPathHelper.GetRepositoryRoot(), "data"));
+        if (Directory.Exists(repositoryData))
+        {
+            return repositoryData;
+        }
+
         return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "data"));
 #endif
     }
