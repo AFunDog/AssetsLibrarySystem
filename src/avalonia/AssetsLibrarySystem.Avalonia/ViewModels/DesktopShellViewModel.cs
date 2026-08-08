@@ -33,8 +33,8 @@ public partial class DesktopShellViewModel : ObservableObject, IDisposable
         Log.Debug("DesktopShellViewModel 已创建，backendLauncherRegistered={HasBackendLauncher}", BackendLauncher is not null);
         TrayTitle = "Assets Library System";
         TrayStatusTitle = "Python 模型服务待连接";
-        TrayStatusDetail = "快捷键 Ctrl+Shift+Space 打开快速检索";
-        TrayHotkeyHint = "快速检索：Ctrl+Shift+Space（Windows）";
+        TrayStatusDetail = "快捷键 Ctrl+右Alt+. 打开快速检索";
+        TrayHotkeyHint = "快速检索：Ctrl+右Alt+.（Windows）";
         TrayActionHint = "左键托盘打开快速检索，右键查看菜单。";
         ShellWindowService.MainWindowVisibilityChanged += OnMainWindowVisibilityChanged;
         ShellWindowService.QuickSearchWindowVisibilityChanged += OnQuickSearchWindowVisibilityChanged;

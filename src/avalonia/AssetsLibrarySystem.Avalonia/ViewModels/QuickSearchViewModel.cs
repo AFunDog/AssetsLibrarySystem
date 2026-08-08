@@ -13,6 +13,7 @@ using AssetsLibrarySystem.Avalonia.Services.Search;
 using AssetsLibrarySystem.Avalonia.Services.Settings;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Configuration;
 using Serilog;
 
 namespace AssetsLibrarySystem.Avalonia.ViewModels;
@@ -31,7 +32,7 @@ public partial class QuickSearchViewModel : ObservableObject
     private bool _isSearching;
 
     public QuickSearchViewModel()
-        : this(null, null, null, null)
+        : this(null, null, null, null, null)
     {
     }
 
@@ -39,12 +40,19 @@ public partial class QuickSearchViewModel : ObservableObject
         IBackendLauncher? backendLauncher,
         IAssetSearchService? assetSearchService,
         IUserSettingsService? userSettingsService,
-        SearchHistoryService? searchHistoryService)
+        SearchHistoryService? searchHistoryService,
+        IConfiguration? configuration = null)
     {
         BackendLauncher = backendLauncher;
         AssetSearchService = assetSearchService;
         UserSettingsService = userSettingsService;
         SearchHistory = searchHistoryService ?? new SearchHistoryService();
+        _potPlayerPath = string.IsNullOrWhiteSpace(configuration?["PlayerPaths:PotPlayer"])
+            ? null
+            : configuration["PlayerPaths:PotPlayer"];
+        _mpvPath = string.IsNullOrWhiteSpace(configuration?["PlayerPaths:Mpv"])
+            ? null
+            : configuration["PlayerPaths:Mpv"];
         SearchResults = new ObservableCollection<AssetSearchDocument>();
         SearchAssetFormats = [AllAssetFormat, SmartAssetFormat, "文本", "图片", "视频", "音频", "视频剪辑"];
         SearchStatus = "输入素材描述并按回车检索，点击卡片可定位到素材文件。";
@@ -186,14 +194,16 @@ public partial class QuickSearchViewModel : ObservableObject
                 finalTopK,
                 SearchAssetFormat);
 
-            var response = await AssetSearchService.SearchAsync(
+            // 检索链路（向量化/重排）是进程内同步 Python 调用，直接 await 会阻塞 UI 线程，
+            // 包一层 Task.Run 让耗时计算在后台线程执行
+            var response = await Task.Run(() => AssetSearchService.SearchAsync(
                 BackendLauncher?.BaseUrl ?? "in-process",
                 SearchQuery,
                 candidateTopK,
                 finalTopK,
                 ToServiceAssetFormat(SearchAssetFormat),
                 expandedCandidateTopK,
-                rerankTopK);
+                rerankTopK));
 
             SearchResults.Clear();
             foreach (var item in response.Results)
@@ -253,38 +263,23 @@ public partial class QuickSearchViewModel : ObservableObject
         {
             var path = Path.GetFullPath(result.AssetPath);
 
-            // 视频剪辑片段结果：优先用 ffplay 打开并跳转到命中时间点
+            // 视频剪辑片段结果：先定位文件位置，再按 PotPlayer → mpv → 系统默认 顺序打开
             if (result.IsSegmentResult
-                && result.StartTime is double startTime
                 && string.Equals(result.AssetType, "视频剪辑", StringComparison.Ordinal))
             {
-                if (TryPlaySegmentWithFfplay(path, startTime, result))
+                RevealInExplorer(path, result.AssetName);
+
+                if (TryOpenWithPotPlayer(path, result.StartTime, result)
+                    || TryOpenWithMpv(path, result.StartTime, result)
+                    || TryOpenWithSystemDefault(path, result))
                 {
                     return;
                 }
 
-                // ffplay 不可用时回退到资源管理器定位
+                return;
             }
 
-            Log.Information("用户点击搜索结果定位到资源管理器: assetName={AssetName}, assetPath={AssetPath}", result.AssetName, path);
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = "explorer.exe",
-                UseShellExecute = true,
-            };
-
-            if (File.Exists(path))
-            {
-                startInfo.Arguments = $"/select,\"{path}\"";
-            }
-            else
-            {
-                startInfo.Arguments = $"\"{path}\"";
-            }
-
-            Process.Start(startInfo);
-            SearchStatus = $"已在文件资源管理器中定位：{result.AssetName}";
-            Log.Information("资源管理器定位成功: assetName={AssetName}, path={Path}", result.AssetName, path);
+            RevealInExplorer(path, result.AssetName);
         }
         catch (System.Exception ex)
         {
@@ -293,29 +288,171 @@ public partial class QuickSearchViewModel : ObservableObject
         }
     }
 
-    /// <summary>用 ffplay 打开视频并从指定秒数开始播放；成功返回 true。</summary>
-    private bool TryPlaySegmentWithFfplay(string path, double startTime, AssetSearchDocument result)
+    /// <summary>在文件资源管理器中定位（选中）文件。</summary>
+    private void RevealInExplorer(string path, string assetName)
     {
+        Log.Information("用户点击搜索结果定位到资源管理器: assetName={AssetName}, assetPath={AssetPath}", assetName, path);
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            UseShellExecute = true,
+        };
+
+        if (File.Exists(path))
+        {
+            startInfo.Arguments = $"/select,\"{path}\"";
+        }
+        else
+        {
+            startInfo.Arguments = $"\"{path}\"";
+        }
+
+        Process.Start(startInfo);
+        SearchStatus = $"已在文件资源管理器中定位：{assetName}";
+        Log.Information("资源管理器定位成功: assetName={AssetName}, path={Path}", assetName, path);
+    }
+
+    private readonly string? _potPlayerPath;
+    private readonly string? _mpvPath;
+
+    /// <summary>用 PotPlayer 打开视频并从指定秒数开始播放；未安装或启动失败返回 false。</summary>
+    private bool TryOpenWithPotPlayer(string path, double? startTime, AssetSearchDocument result)
+    {
+        // 优先级：配置文件显式路径 > PATH > 常见安装目录
+        var exe = _potPlayerPath is { Length: > 0 } && File.Exists(_potPlayerPath)
+            ? _potPlayerPath
+            : FindPlayerExecutable(
+                ["PotPlayerMini64.exe", "PotPlayerMini.exe"],
+                [@"C:\Program Files\DAUM\PotPlayer", @"C:\Program Files (x86)\DAUM\PotPlayer", @"C:\Program Files\PotPlayer"]);
+        if (exe is null)
+        {
+            Log.Information("未找到 PotPlayer，跳过: assetName={AssetName}", result.AssetName);
+            return false;
+        }
+
         try
         {
-            var startArgument = startTime.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-            var startInfo = new ProcessStartInfo
+            var args = $"\"{path}\"";
+            if (startTime is double start && start > 0)
             {
-                FileName = "ffplay",
-                Arguments = $"-autoexit -ss {startArgument} \"{path}\"",
-                UseShellExecute = false,
-                CreateNoWindow = false,
-            };
-            Process.Start(startInfo);
-            SearchStatus = $"正在播放片段（{result.SegmentTimeLabel}）：{result.AssetName}";
-            Log.Information("已用 ffplay 打开视频片段: assetName={AssetName}, start={Start}s, path={Path}", result.AssetName, startArgument, path);
+                args += $" /seek={TimeSpan.FromSeconds(start):hh\\:mm\\:ss}";
+            }
+
+            Process.Start(new ProcessStartInfo { FileName = exe, Arguments = args, UseShellExecute = false });
+            SearchStatus = $"正在用 PotPlayer 播放：{result.AssetName}" +
+                (startTime is double s && s > 0 ? $"（{result.SegmentTimeLabel}）" : string.Empty);
+            Log.Information("已用 PotPlayer 打开视频片段: exe={Exe}, assetName={AssetName}, start={Start}s, path={Path}",
+                exe, result.AssetName, startTime, path);
             return true;
         }
         catch (System.Exception ex)
         {
-            Log.Warning("ffplay 启动失败，回退到资源管理器: assetName={AssetName}, error={Error}", result.AssetName, ex.Message);
+            Log.Warning("PotPlayer 启动失败，尝试下一个播放器: assetName={AssetName}, error={Error}", result.AssetName, ex.Message);
             return false;
         }
+    }
+
+    /// <summary>用 mpv 打开视频并从指定秒数开始播放；未安装或启动失败返回 false。</summary>
+    private bool TryOpenWithMpv(string path, double? startTime, AssetSearchDocument result)
+    {
+        // 优先级：配置文件显式路径 > PATH > 常见安装目录
+        var exe = _mpvPath is { Length: > 0 } && File.Exists(_mpvPath)
+            ? _mpvPath
+            : FindPlayerExecutable(
+                ["mpv.exe"],
+                [@"C:\Program Files\mpv", @"C:\Program Files (x86)\mpv", @"C:\Program Files\mpv-x86_64"]);
+        if (exe is null)
+        {
+            Log.Information("未找到 mpv，跳过: assetName={AssetName}", result.AssetName);
+            return false;
+        }
+
+        try
+        {
+            var args = $"\"{path}\"";
+            if (startTime is double start && start > 0)
+            {
+                args += $" --start={start.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}";
+            }
+
+            Process.Start(new ProcessStartInfo { FileName = exe, Arguments = args, UseShellExecute = false });
+            SearchStatus = $"正在用 mpv 播放：{result.AssetName}" +
+                (startTime is double s && s > 0 ? $"（{result.SegmentTimeLabel}）" : string.Empty);
+            Log.Information("已用 mpv 打开视频片段: exe={Exe}, assetName={AssetName}, start={Start}s, path={Path}",
+                exe, result.AssetName, startTime, path);
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            Log.Warning("mpv 启动失败，尝试系统默认打开: assetName={AssetName}, error={Error}", result.AssetName, ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>兜底：用系统默认关联程序打开。</summary>
+    private bool TryOpenWithSystemDefault(string path, AssetSearchDocument result)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+            SearchStatus = $"已用系统默认程序打开：{result.AssetName}";
+            Log.Information("已用系统默认程序打开: assetName={AssetName}, path={Path}", result.AssetName, path);
+            return true;
+        }
+        catch (System.Exception ex)
+        {
+            SearchStatus = $"打开失败：{ex.Message}";
+            Log.Error(ex, "系统默认打开失败: assetName={AssetName}, path={Path}", result.AssetName, path);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 按顺序查找播放器可执行文件：先查 PATH（where），再查常见安装目录。
+    /// </summary>
+    private static string? FindPlayerExecutable(string[] names, string[] hintDirs)
+    {
+        foreach (var name in names)
+        {
+            try
+            {
+                using var proc = Process.Start(new ProcessStartInfo("where.exe", name)
+                {
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                });
+                if (proc is null)
+                {
+                    continue;
+                }
+
+                proc.WaitForExit(2000);
+                var line = proc.StandardOutput.ReadLine();
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    return line.Trim();
+                }
+            }
+            catch (System.Exception)
+            {
+                // where 不可用时忽略，继续查常见目录
+            }
+        }
+
+        foreach (var dir in hintDirs)
+        {
+            foreach (var name in names)
+            {
+                var candidate = Path.Combine(dir, name);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static string? ToServiceAssetFormat(string? selectedAssetFormat)

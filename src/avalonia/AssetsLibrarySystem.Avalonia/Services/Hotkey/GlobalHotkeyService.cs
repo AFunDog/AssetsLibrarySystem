@@ -9,8 +9,12 @@ public sealed class GlobalHotkeyService : IDisposable
 {
     private const int HotkeyId = 0x5A11;
     private const uint ModifierControl = 0x0002;
-    private const uint ModifierShift = 0x0004;
-    private const uint VirtualKeySpace = 0x20;
+    private const uint ModifierAlt = 0x0001;
+    private const uint ModifierNoRepeat = 0x4000;
+    // 主触发键 Ctrl+.；右 Alt 通过 GetAsyncKeyState(VK_RMENU) 校验
+    // （RegisterHotKey 的 MOD_ALT 不区分左右，无法直接表达“右 Alt”）
+    private const uint VirtualKeyOemPeriod = 0xBE; // VK_OEM_PERIOD '.'
+    private const int VirtualKeyRightAlt = 0xA5; // VK_RMENU 右 Alt
     private const int WmHotkey = 0x0312;
     private const int WmQuit = 0x0012;
 
@@ -75,11 +79,16 @@ public sealed class GlobalHotkeyService : IDisposable
     {
         WorkerThreadId = GetCurrentThreadId();
 
-        if (!RegisterHotKey(IntPtr.Zero, HotkeyId, ModifierControl | ModifierShift, VirtualKeySpace))
+        // 注册组合为 Ctrl+Alt+.：纯 Ctrl+. 常被中文输入法占用（切换中英文标点），
+        // 加上 Alt 后不再冲突；左右 Alt 均会触发 WM_HOTKEY，随后按右 Alt 校验过滤
+        if (!RegisterHotKey(IntPtr.Zero, HotkeyId, ModifierControl | ModifierAlt | ModifierNoRepeat, VirtualKeyOemPeriod))
         {
-            Log.Warning("注册全局快捷键失败，快速检索窗口只保留托盘菜单入口");
+            Log.Warning("注册全局快捷键失败(Error={ErrorCode})，快速检索窗口只保留托盘菜单入口",
+                Marshal.GetLastWin32Error());
             return;
         }
+
+        Log.Information("全局快捷键注册成功: Ctrl+右Alt+.");
 
         try
         {
@@ -99,7 +108,12 @@ public sealed class GlobalHotkeyService : IDisposable
 
                 if (message.message == WmHotkey && message.wParam == (IntPtr)HotkeyId)
                 {
-                    HotkeyPressed?.Invoke(this, EventArgs.Empty);
+                    // 校验右 Alt 是否按下：热键完整组合为 Ctrl + 右Alt + .
+                    // 仅按 Ctrl+.（无右 Alt）时不响应，避免与其他程序的无意冲突
+                    if ((GetAsyncKeyState(VirtualKeyRightAlt) & 0x8000) != 0)
+                    {
+                        HotkeyPressed?.Invoke(this, EventArgs.Empty);
+                    }
                 }
 
                 TranslateMessage(ref message);
@@ -111,6 +125,9 @@ public sealed class GlobalHotkeyService : IDisposable
             UnregisterHotKey(IntPtr.Zero, HotkeyId);
         }
     }
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);

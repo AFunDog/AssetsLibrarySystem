@@ -10,7 +10,8 @@
         CanResize="False"
         ShowInTaskbar="False"
         Topmost="True"
-        SizeToContent="WidthAndHeight"
+        Width="760"
+        Height="120"
         WindowStartupLocation="CenterScreen"
         TransparencyLevelHint="AcrylicBlur"
         Background="Transparent"
@@ -115,6 +116,7 @@
     <Border Width="760"
             MaxHeight="600"
             Padding="10,0,10,10"
+            PointerPressed="RootBorder_PointerPressed"
             >
         <Border.Background>
             <SolidColorBrush Color="Black" Opacity="0.6"></SolidColorBrush>
@@ -133,7 +135,7 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <Grid ColumnDefinitions="Auto,*,120" ColumnSpacing="8">
+                    <Grid ColumnDefinitions="Auto,*,120,Auto" ColumnSpacing="8">
                         <lucide:LucideIcon HorizontalAlignment="Center"
                                            VerticalAlignment="Center"
                                            Size="16"
@@ -194,6 +196,23 @@
                                 </Style>
                             </ComboBox.Styles>
                         </ComboBox>
+
+                        <Button Grid.Column="3"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="0"
+                                Padding="6"
+                                VerticalAlignment="Center"
+                                Click="CloseWindow_Click"
+                                ToolTip.Tip="关闭快速检索 (Alt+F4)">
+                            <Button.Styles>
+                                <Style Selector="Button:pointerover /template/ Border#PART_BorderElement">
+                                    <Setter Property="Background" Value="#33FFFFFF" />
+                                    <Setter Property="CornerRadius" Value="4" />
+                                </Style>
+                            </Button.Styles>
+                            <lucide:LucideIcon Kind="X" Size="14" />
+                        </Button>
                     </Grid>
 
                     <!-- 搜索历史建议下拉列表 -->
@@ -241,10 +260,12 @@
                            TextWrapping="Wrap"
                            Text="{Binding SearchMetricsSummary}" />
 
-                <ScrollViewer Grid.Row="2"
+                <ScrollViewer x:Name="ResultsScrollViewer"
+                              Grid.Row="2"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
-                              MaxHeight="420">
+                              MaxHeight="420"
+                              ScrollChanged="ResultsScrollViewer_ScrollChanged">
                     <ItemsControl ItemsSource="{Binding SearchResults}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
