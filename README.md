@@ -72,11 +72,21 @@ README.md
 ## 现有检索入口
 
 - Avalonia 库页：描述当前范围 / 描述当前素材 / 批量向量化、素材树右键描述与向量化
-- Avalonia 快速检索：托盘模式下 `Ctrl+Shift+Space` 打开弹窗，回车后查看最相关结果
+- Avalonia 快速检索：托盘模式下 `Ctrl+右Alt+.` 打开弹窗，回车后查看最相关结果
 - 本地 HNSW：按 embedding 模型进程内缓存；库中无向量时清空索引文件并成功返回
 - 命令行入口支持（`AssetsLibrarySystem.Console`，子命令见 `--help`）：
   - `dotnet run --project AssetsLibrarySystem.Console -- assets search <query> [--format <素材类型>]`
+  - `dotnet run --project AssetsLibrarySystem.Console -- assets search <query> [--format 视频剪辑] [--top-k 10] --json`（机器可读 JSON 输出，供智能体/脚本调用；结果为片段时含 `startTime`/`endTime` 秒级时间点）
   - `dotnet run --project AssetsLibrarySystem.Console -- assets reindex`
+
+## 智能体检索与截取（CLI 模式）
+
+把本项目作为素材检索工具给智能体/脚本使用时，两步即可：
+
+1. **检索**：`assets search <自然语言描述> --format 视频剪辑 --top-k 5 --json`，得到片段级结果（文件路径 + `startTime`/`endTime` + 描述 + 分数）
+2. **截取**：`python scripts/extract_clip.py --input <视频路径> --start <秒> --end <秒> [--output <输出>] [--reencode]`，默认 `-c copy` 关键帧对齐；`--reencode` 用 libx264 逐帧精确
+
+播放器路径可在 `AssetsLibrarySystem.Avalonia/appsettings.json` 的 `PlayerPaths` 节配置（PotPlayer/mpv），留空时自动探测 PATH 与常见安装目录。
 
 ## 文档约定
 

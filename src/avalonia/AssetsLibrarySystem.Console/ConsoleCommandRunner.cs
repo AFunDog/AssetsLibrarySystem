@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using AssetsLibrarySystem.Application.Models;
 using AssetsLibrarySystem.Application.Services.AssetDescription;
@@ -635,6 +636,7 @@ public sealed class ConsoleCommandRunner
             ?? 5;
         var assetFormat = GetOptionValue(args, "--format")
             ?? GetOptionValue(args, "--asset-format");
+        var jsonMode = args.Contains("--json", StringComparer.OrdinalIgnoreCase);
 
         if (string.IsNullOrWhiteSpace(query))
         {
@@ -652,7 +654,14 @@ public sealed class ConsoleCommandRunner
                 candidateTopK,
                 finalTopK,
                 assetFormat);
-            PrintSearchResult(response);
+            if (jsonMode)
+            {
+                PrintSearchResultJson(response);
+            }
+            else
+            {
+                PrintSearchResult(response);
+            }
         }
         finally
         {
@@ -1134,6 +1143,50 @@ public sealed class ConsoleCommandRunner
         }
     }
 
+    /// <summary>以机器可读 JSON 输出检索结果（供智能体/脚本调用）。</summary>
+    private static void PrintSearchResultJson(AssetSearchResponseDocument response)
+    {
+        var payload = new
+        {
+            query = response.Query,
+            assetFormat = response.AssetFormat,
+            assetFormatMode = response.AssetFormatMode,
+            embeddingModel = response.EmbeddingModel,
+            rerankModel = response.RerankModel,
+            searchStrategy = response.SearchStrategy,
+            candidateTopK = response.CandidateTopK,
+            expandedCandidateTopK = response.ExpandedCandidateTopK,
+            vectorCandidateCount = response.VectorCandidateCount,
+            rerankCandidateCount = response.RerankCandidateCount,
+            returnedCount = response.ReturnedCount,
+            elapsedMs = response.ElapsedMs,
+            tokenUsage = new
+            {
+                embedding = response.EmbeddingTokenUsage,
+                rerank = response.RerankTokenUsage,
+                total = response.TotalTokenUsage,
+            },
+            results = response.Results.Select(r => new
+            {
+                assetName = r.AssetName,
+                assetType = r.AssetType,
+                assetPath = r.CurrentPath,
+                isSegment = r.SegmentIndex is not null,
+                segmentIndex = r.SegmentIndex,
+                startTime = r.StartTime,
+                endTime = r.EndTime,
+                description = r.Description,
+                tags = r.Tags,
+                angleTags = r.AngleTags,
+                rerankScore = r.RerankScore,
+                similarity = r.EmbeddingSimilarity,
+                combinedScore = r.CombinedScore,
+            }).ToArray(),
+        };
+
+        Console.WriteLine(JsonSerializer.Serialize(payload));
+    }
+
     private static void PrintSearchResult(AssetSearchResponseDocument response)
     {
         Console.WriteLine("查询完成。");
@@ -1178,7 +1231,7 @@ public sealed class ConsoleCommandRunner
               assets tag --library <libraryId|libraryName|rootPath> --asset <assetId|relativePath|fileName> [--set <tag1,tag2>] [--add <tag>] [--remove <tag>]
               assets set-description --library <libraryId|libraryName|rootPath> --asset <assetId|relativePath|fileName> (--text <内容> | --file <路径>)
               assets clear-description --library <libraryId|libraryName|rootPath> --asset <assetId|relativePath|fileName>
-              assets search <query> [--candidate-top-k <n>] [--top-k <n>] [--format <assetFormat>]
+              assets search <query> [--candidate-top-k <n>] [--top-k <n>] [--format <assetFormat>] [--json]
               assets usage [--library <libraryId|libraryName|rootPath>] [--asset <assetId|relativePath|fileName>] [--limit <n>]
               assets reindex
 
@@ -1215,7 +1268,7 @@ public sealed class ConsoleCommandRunner
               assets describe --library <libraryId|libraryName|rootPath> --asset <assetId|relativePath|fileName> [--prompt <prompt>] [--system-prompt <prompt>] [--start <秒>] [--end <秒>]
               assets describe-dir --library <libraryId|libraryName|rootPath> --folder <relativeFolderPath> [--prompt <prompt>] [--system-prompt <prompt>]
               assets split --library <libraryId|libraryName|rootPath> --asset <assetId|relativePath|fileName> [--start <秒>] [--end <秒>]
-              assets search <query> [--candidate-top-k <n>] [--top-k <n>] [--format <assetFormat>]
+              assets search <query> [--candidate-top-k <n>] [--top-k <n>] [--format <assetFormat>] [--json]
               assets reindex
               assets vectorize-missing [--library <libraryId|libraryName|rootPath>]
               assets delete --library <libraryId|libraryName|rootPath> --asset <assetId|relativePath|fileName>
