@@ -4,12 +4,14 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using AssetsLibrarySystem.Application.AgentTools;
 using AssetsLibrarySystem.Application.Models;
 using AssetsLibrarySystem.Application.Services.AssetDescription;
 using AssetsLibrarySystem.Application.Services.AssetLibrary;
 using AssetsLibrarySystem.Application.Services.AssetSearch;
 using AssetsLibrarySystem.Application.Services.BackendLauncher;
 using AssetsLibrarySystem.Application.UseCases.AssetOperations;
+using AssetsLibrarySystem.ConsoleHost.AgentTools;
 using AssetsLibrarySystem.ConsoleHost.Mcp;
 
 namespace AssetsLibrarySystem.ConsoleHost;
@@ -26,6 +28,9 @@ public sealed class ConsoleCommandRunner
     private RebuildSearchIndexUseCase RebuildSearchIndexUseCase { get; }
     private SplitClipSegmentsUseCase SplitClipSegmentsUseCase { get; }
     private DeleteAssetDescriptionUseCase DeleteAssetDescriptionUseCase { get; }
+    private AgentToolInvoker AgentToolInvoker { get; }
+    private AgentDiagnosticsService AgentDiagnosticsService { get; }
+    private AgentConfigurationService AgentConfigurationService { get; }
 
     public ConsoleCommandRunner(
         IAssetLibraryService libraryService,
@@ -37,7 +42,10 @@ public sealed class ConsoleCommandRunner
         VectorizeDescriptionsUseCase vectorizeDescriptionsUseCase,
         RebuildSearchIndexUseCase rebuildSearchIndexUseCase,
         SplitClipSegmentsUseCase splitClipSegmentsUseCase,
-        DeleteAssetDescriptionUseCase deleteAssetDescriptionUseCase)
+        DeleteAssetDescriptionUseCase deleteAssetDescriptionUseCase,
+        AgentToolInvoker agentToolInvoker,
+        AgentDiagnosticsService agentDiagnosticsService,
+        AgentConfigurationService agentConfigurationService)
     {
         LibraryService = libraryService;
         DescriptionStore = descriptionStore;
@@ -49,6 +57,9 @@ public sealed class ConsoleCommandRunner
         RebuildSearchIndexUseCase = rebuildSearchIndexUseCase;
         SplitClipSegmentsUseCase = splitClipSegmentsUseCase;
         DeleteAssetDescriptionUseCase = deleteAssetDescriptionUseCase;
+        AgentToolInvoker = agentToolInvoker;
+        AgentDiagnosticsService = agentDiagnosticsService;
+        AgentConfigurationService = agentConfigurationService;
     }
 
     public async Task<int> RunAsync(string[] args)
@@ -65,7 +76,8 @@ public sealed class ConsoleCommandRunner
             {
                 "libraries" => await RunLibrariesAsync(args.Skip(1).ToArray()),
                 "assets" => await RunAssetsAsync(args.Skip(1).ToArray()),
-                "tools" => RunToolsCommand(args.Skip(1).ToArray()),
+                "tools" => await RunToolsCommandAsync(args.Skip(1).ToArray()),
+                "agents" => await RunAgentsCommandAsync(args.Skip(1).ToArray()),
                 _ => await RunLegacyShortcutAsync(args),
             };
         }
@@ -1238,12 +1250,18 @@ public sealed class ConsoleCommandRunner
               assets search <query> [--candidate-top-k <n>] [--top-k <n>] [--format <assetFormat>] [--json]
               assets usage [--library <libraryId|libraryName|rootPath>] [--asset <assetId|relativePath|fileName>] [--limit <n>]
               assets reindex
-              tools schema
-              mcp
+              tools schema [--profile retrieval|media]
+              tools invoke --name <tool> --arguments-json <json> [--profile retrieval|media]
+              agents doctor --json
+              agents config --client generic|cursor|claude-desktop|codex [--profile retrieval|media]
+              mcp [--profile retrieval|media]
 
             智能体:
-              tools schema     打印 OpenAI Function Calling JSON
-              mcp              启动 MCP stdio 服务器（日志走 stderr）
+              tools schema     打印 strict OpenAI Function Calling JSON
+              tools invoke     按名称执行工具并输出结构化 JSON
+              agents doctor    输出接入前环境诊断
+              agents config    生成客户端配置片段（不写文件）
+              mcp              启动 MCP stdio 服务器（默认只读 retrieval profile）
 
             示例:
               libraries add D:\Data\WebGal
@@ -1303,21 +1321,68 @@ public sealed class ConsoleCommandRunner
         return 1;
     }
 
-    private static int RunToolsCommand(string[] args)
+    private async Task<int> RunToolsCommandAsync(string[] args)
     {
         if (args.Length == 0 || IsHelp(args[0]))
         {
-            Console.WriteLine("tools schema    打印 OpenAI Function Calling JSON");
+            Console.WriteLine("tools schema [--profile retrieval|media]    打印 OpenAI Function Calling JSON");
+            Console.WriteLine("tools invoke --name <tool> --arguments-json <json> [--profile retrieval|media]");
             return 0;
         }
 
         if (string.Equals(args[0], "schema", StringComparison.OrdinalIgnoreCase))
         {
-            Console.WriteLine(ToolSchemaExporter.ExportOpenAiToolsJson());
+            var profile = GetOptionValue(args, "--profile") ?? "retrieval";
+            Console.WriteLine(ToolSchemaExporter.ExportOpenAiToolsJson(profile));
             return 0;
         }
 
+        if (string.Equals(args[0], "invoke", StringComparison.OrdinalIgnoreCase))
+        {
+            var name = GetOptionValue(args, "--name");
+            var argumentsJson = GetOptionValue(args, "--arguments-json");
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(argumentsJson))
+            {
+                Console.Error.WriteLine("tools invoke 缺少 --name 或 --arguments-json。");
+                return 2;
+            }
+
+            var profile = GetOptionValue(args, "--profile") ?? "retrieval";
+            var result = await AgentToolInvoker.InvokeAsync(name, argumentsJson, profile).ConfigureAwait(false);
+            Console.WriteLine(result.Json);
+            return result.ExitCode;
+        }
+
         Console.Error.WriteLine($"未知 tools 子命令：{args[0]}");
+        return 1;
+    }
+
+    private async Task<int> RunAgentsCommandAsync(string[] args)
+    {
+        if (args.Length == 0 || IsHelp(args[0]))
+        {
+            Console.WriteLine("agents doctor --json    输出外部智能体接入前诊断");
+            Console.WriteLine("agents config --client generic|cursor|claude-desktop|codex [--profile retrieval|media]");
+            return 0;
+        }
+
+        if (string.Equals(args[0], "doctor", StringComparison.OrdinalIgnoreCase))
+        {
+            var response = await AgentDiagnosticsService.DiagnoseAsync().ConfigureAwait(false);
+            Console.WriteLine(JsonSerializer.Serialize(response, AgentToolJson.Options));
+            return 0;
+        }
+
+        if (string.Equals(args[0], "config", StringComparison.OrdinalIgnoreCase))
+        {
+            var client = GetOptionValue(args, "--client") ?? "generic";
+            var profile = GetOptionValue(args, "--profile") ?? "retrieval";
+            var result = AgentConfigurationService.Generate(client, profile);
+            Console.WriteLine(result.Content);
+            return 0;
+        }
+
+        Console.Error.WriteLine($"未知 agents 子命令：{args[0]}");
         return 1;
     }
 

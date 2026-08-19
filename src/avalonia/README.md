@@ -97,14 +97,19 @@ dotnet run --project AssetsLibrarySystem.Console -- assets split --library <key>
 dotnet run --project AssetsLibrarySystem.Console -- assets vectorize-missing [--library <key>]
 dotnet run --project AssetsLibrarySystem.Console -- assets search <查询文本> [--top-k <n>] [--format <素材类型>] [--json]
 dotnet run --project AssetsLibrarySystem.Console -- assets reindex
-dotnet run --project AssetsLibrarySystem.Console -- tools schema
-dotnet run --project AssetsLibrarySystem.Console -- mcp
+dotnet run --project AssetsLibrarySystem.Console -- tools schema [--profile retrieval|media]
+dotnet run --project AssetsLibrarySystem.Console -- tools invoke --name <tool> --arguments-json <json> [--profile retrieval|media]
+dotnet run --project AssetsLibrarySystem.Console -- agents doctor --json
+dotnet run --project AssetsLibrarySystem.Console -- agents config --client generic|cursor|claude-desktop|codex [--profile retrieval|media]
+dotnet run --project AssetsLibrarySystem.Console -- mcp [--profile retrieval|media]
 
 # Token/费用统计（描述/向量化/检索等所有 API 调用自动累计持久化到 SQLite 流水表）
 dotnet run --project AssetsLibrarySystem.Console -- assets usage [--library <key>] [--asset <key>] [--limit <n>]
 ```
 
 `<key>` 可以是素材库 ID、名称或根路径。详细参数见 `--help`。
+
+MCP 默认使用只读 `retrieval` profile，并在首次 `search_assets` 时才启动 Python.NET；`initialize` 与 `tools/list` 不依赖模型后端预热。`media` profile 会额外暴露具有写文件副作用的 `extract_clip`。MCP 和 Function Calling 结果共用结构化契约，成功与失败均可机器读取。
 
 ## 系统要求
 

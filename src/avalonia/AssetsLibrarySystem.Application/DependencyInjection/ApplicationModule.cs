@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using AssetsLibrarySystem.Application.AgentTools;
 using AssetsLibrarySystem.Application.Infrastructure;
 using AssetsLibrarySystem.Application.Models;
 using AssetsLibrarySystem.Application.Services.AssetDescription;
@@ -25,6 +26,14 @@ public sealed class ApplicationModule : Module
         builder.RegisterModule<PythonModule>();
         builder.RegisterModule<BackgroundTaskModule>();
         builder.RegisterModule<ApplicationUseCaseModule>();
+
+        builder.RegisterType<AgentBackendReadiness>()
+            .As<IAgentBackendReadiness>()
+            .SingleInstance();
+
+        builder.RegisterType<AgentToolDispatcher>()
+            .AsSelf()
+            .SingleInstance();
     }
 }
 

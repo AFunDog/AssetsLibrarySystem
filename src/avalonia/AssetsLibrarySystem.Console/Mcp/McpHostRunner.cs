@@ -1,8 +1,8 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using AssetsLibrarySystem.Application.Services.AssetLibrary;
-using AssetsLibrarySystem.Application.Services.AssetSearch;
+using AssetsLibrarySystem.Application.AgentTools;
+using AssetsLibrarySystem.ConsoleHost.AgentTools;
 using AssetsLibrarySystem.Application.Services.BackendLauncher;
 using Autofac;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,11 +15,12 @@ namespace AssetsLibrarySystem.ConsoleHost.Mcp;
 
 internal static class McpHostRunner
 {
-    public static async Task<int> RunAsync(ILifetimeScope scope, CancellationToken ct = default)
+    public static async Task<int> RunAsync(
+        ILifetimeScope scope,
+        string profile = "retrieval",
+        CancellationToken ct = default)
     {
         var backend = scope.Resolve<IBackendLauncher>();
-        await backend.StartAsync(ct).ConfigureAwait(false);
-        Log.Information("MCP 宿主已启动 Python 引擎，等待 stdio 协议。");
 
         try
         {
@@ -30,23 +31,36 @@ internal static class McpHostRunner
                 options.LogToStandardErrorThreshold = LogLevel.Trace;
             });
 
-            builder.Services.AddSingleton(scope.Resolve<IAssetSearchService>());
-            builder.Services.AddSingleton(scope.Resolve<IAssetLibraryService>());
-            builder.Services.AddSingleton(backend);
+            builder.Services.AddSingleton(scope.Resolve<AgentToolDispatcher>());
             builder.Services.AddSingleton<AssetLibraryMcpTools>();
+            builder.Services.Configure<McpServerOptions>(options =>
+            {
+                options.ServerInstructions = AgentToolCatalog.ServerInstructions;
+            });
 
-            builder.Services
+            var mcpBuilder = builder.Services
                 .AddMcpServer()
                 .WithStdioServerTransport()
                 .WithTools<AssetLibraryMcpTools>();
 
+            if (string.Equals(profile, "media", StringComparison.OrdinalIgnoreCase))
+            {
+                builder.Services.AddSingleton(scope.Resolve<ClipExtractionService>());
+                builder.Services.AddSingleton<AssetLibraryMediaMcpTools>();
+                mcpBuilder.WithTools<AssetLibraryMediaMcpTools>();
+            }
+
             using var host = builder.Build();
+            Log.Information("MCP stdio 宿主已启动，profile={Profile}。", profile);
             await host.RunAsync(ct).ConfigureAwait(false);
             return 0;
         }
         finally
         {
-            await backend.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            if (backend.IsRunning)
+            {
+                await backend.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            }
         }
     }
 }

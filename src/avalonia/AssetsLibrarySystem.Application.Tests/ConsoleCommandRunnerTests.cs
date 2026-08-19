@@ -5,6 +5,7 @@ using AssetsLibrarySystem.ConsoleHost.DependencyInjection;
 using Autofac;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
+using System.Text.Json;
 using Xunit;
 
 namespace AssetsLibrarySystem.Application.Tests;
@@ -49,6 +50,132 @@ public sealed class ConsoleCommandRunnerTests : IDisposable
         using var scope = _container.BeginLifetimeScope();
         var runner = scope.Resolve<ConsoleCommandRunner>();
         return await runner.RunAsync(args);
+    }
+
+    [Fact]
+    public async Task ToolsInvoke_WithInvalidSearchArguments_ReturnsStructuredError()
+    {
+        var previousOut = Console.Out;
+        using var output = new StringWriter();
+        Console.SetOut(output);
+        try
+        {
+            var exitCode = await RunAsync(
+                "tools",
+                "invoke",
+                "--name",
+                "search_assets",
+                "--arguments-json",
+                "{\"query\":\"\",\"format\":null,\"topK\":5}");
+
+            Assert.Equal(2, exitCode);
+            using var document = JsonDocument.Parse(output.ToString());
+            Assert.False(document.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal(
+                "invalid_arguments",
+                document.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+        finally
+        {
+            Console.SetOut(previousOut);
+        }
+    }
+
+    [Fact]
+    public async Task ToolsInvoke_MediaProfileExecutesExtractClipContract()
+    {
+        var inputPath = Path.Combine(_dataRoot, "input.mp4");
+        var outputPath = Path.Combine(_dataRoot, "existing.mp4");
+        File.WriteAllText(inputPath, "fake");
+        File.WriteAllText(outputPath, "existing");
+        var arguments = JsonSerializer.Serialize(new
+        {
+            input = inputPath,
+            start = 1,
+            end = 2,
+            output = outputPath,
+            reencode = false,
+            overwrite = false
+        });
+
+        var previousOut = Console.Out;
+        using var output = new StringWriter();
+        Console.SetOut(output);
+        try
+        {
+            var exitCode = await RunAsync(
+                "tools",
+                "invoke",
+                "--name",
+                "extract_clip",
+                "--arguments-json",
+                arguments,
+                "--profile",
+                "media");
+
+            Assert.Equal(3, exitCode);
+            using var document = JsonDocument.Parse(output.ToString());
+            Assert.Equal(
+                "output_conflict",
+                document.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+        finally
+        {
+            Console.SetOut(previousOut);
+        }
+    }
+
+    [Fact]
+    public async Task AgentsDoctorJson_ReturnsMachineReadablePreflightWithoutStartingBackend()
+    {
+        var previousOut = Console.Out;
+        using var output = new StringWriter();
+        Console.SetOut(output);
+        try
+        {
+            var exitCode = await RunAsync("agents", "doctor", "--json");
+
+            Assert.Equal(0, exitCode);
+            using var document = JsonDocument.Parse(output.ToString());
+            Assert.Equal(1, document.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.True(document.RootElement.GetProperty("checks").GetArrayLength() >= 4);
+            Assert.Contains(
+                document.RootElement.GetProperty("checks").EnumerateArray(),
+                item => item.GetProperty("name").GetString() == "pythonRuntime");
+        }
+        finally
+        {
+            Console.SetOut(previousOut);
+        }
+    }
+
+    [Fact]
+    public async Task AgentsConfig_CodexOutputsProjectSafeTomlWithoutWritingUserConfig()
+    {
+        var previousOut = Console.Out;
+        using var output = new StringWriter();
+        Console.SetOut(output);
+        try
+        {
+            var exitCode = await RunAsync(
+                "agents",
+                "config",
+                "--client",
+                "codex",
+                "--profile",
+                "retrieval");
+
+            Assert.Equal(0, exitCode);
+            var content = output.ToString();
+            Assert.Contains("[mcp_servers.assets_library_system]", content);
+            Assert.Contains("command = \"dotnet\"", content);
+            Assert.Contains("default_tools_approval_mode = \"writes\"", content);
+            Assert.Contains("\"mcp\", \"--profile\", \"retrieval\"", content);
+        }
+        finally
+        {
+            Console.SetOut(previousOut);
+        }
     }
 
     [Fact]

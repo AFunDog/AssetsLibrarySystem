@@ -30,7 +30,15 @@ internal static class Program
             using var scope = container;
             if (mcpMode)
             {
-                return await Mcp.McpHostRunner.RunAsync(scope);
+                var profile = GetOptionValue(args, "--profile") ?? "retrieval";
+                if (!string.Equals(profile, "retrieval", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(profile, "media", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine("MCP profile 必须是 retrieval 或 media。");
+                    return 2;
+                }
+
+                return await Mcp.McpHostRunner.RunAsync(scope, profile);
             }
 
             var runner = scope.Resolve<ConsoleCommandRunner>();
@@ -46,6 +54,19 @@ internal static class Program
         {
             Log.CloseAndFlush();
         }
+    }
+
+    private static string? GetOptionValue(string[] args, string option)
+    {
+        for (var index = 0; index < args.Length - 1; index++)
+        {
+            if (string.Equals(args[index], option, StringComparison.OrdinalIgnoreCase))
+            {
+                return args[index + 1];
+            }
+        }
+
+        return null;
     }
 
     private static void ConfigureLogger(bool mcpMode)

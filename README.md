@@ -89,26 +89,24 @@ README.md
 dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- mcp
 ```
 
-Cursor / Claude Desktop / Grok 配置示例：
+默认 `retrieval` profile 只提供只读工具 `search_assets` 和 `list_libraries`。需要把视频片段写入文件时，显式启用 `media` profile：
 
-```json
-{
-  "mcpServers": {
-    "assets-library": {
-      "command": "dotnet",
-      "args": [
-        "run",
-        "--project",
-        "D:/GitRepository/AssetsLibrarySystem/src/avalonia/AssetsLibrarySystem.Console",
-        "--",
-        "mcp"
-      ]
-    }
-  }
-}
+```powershell
+dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- mcp --profile media
 ```
 
-工具：`search_assets`、`list_libraries`、`extract_clip`。stdout 专供 JSON-RPC，日志在 stderr。Python 引擎只在该进程内启动一次。
+MCP 返回带 `outputSchema` 的 `structuredContent`，业务失败带 `isError=true` 和稳定错误码。stdout 专供 JSON-RPC，日志在 stderr；服务先完成初始化与工具发现，Python 引擎在首次搜索时按需启动。
+
+建议先发布 Console，再从发布产物生成客户端配置，避免正式配置依赖 `dotnet run`：
+
+```powershell
+dotnet publish src/avalonia/AssetsLibrarySystem.Console -c Release
+dotnet src/avalonia/AssetsLibrarySystem.Console/bin/Release/net10.0/publish/AssetsLibrarySystem.Console.dll agents doctor --json
+dotnet src/avalonia/AssetsLibrarySystem.Console/bin/Release/net10.0/publish/AssetsLibrarySystem.Console.dll agents config --client codex --profile retrieval
+dotnet src/avalonia/AssetsLibrarySystem.Console/bin/Release/net10.0/publish/AssetsLibrarySystem.Console.dll agents config --client cursor --profile retrieval
+```
+
+`agents config` 支持 `generic`、`cursor`、`claude-desktop` 和 `codex`，只打印配置片段，不修改客户端配置文件。Codex 输出可放入 `~/.codex/config.toml` 或可信项目的 `.codex/config.toml`；其余客户端输出 `mcpServers` JSON。
 
 ### 2. Function Calling schema
 
@@ -116,7 +114,15 @@ Cursor / Claude Desktop / Grok 配置示例：
 dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- tools schema
 ```
 
-打印 OpenAI 兼容的 `tools` 数组，可直接塞进自行调用的 LLM。
+打印启用 `strict: true` 的 OpenAI 兼容 `tools` 数组。默认只导出只读检索工具；`--profile media` 额外导出 `extract_clip`。
+
+外部进程可通过统一执行入口调用导出的工具：
+
+```powershell
+dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- tools invoke --name search_assets --arguments-json '{"query":"黄昏室内","format":"图片","topK":5}'
+```
+
+结果使用与 MCP 相同的 `schemaVersion/ok/data/error/warnings` 包络。退出码 `0` 表示成功，`2` 表示参数错误，`3` 表示工具执行失败。
 
 ### 3. 一次性 CLI
 
@@ -125,7 +131,7 @@ dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- assets search "
 python scripts/extract_clip.py --input <视频路径> --start <秒> --end <秒>
 ```
 
-JSON 结果含 `path`（主文件）和 `openPath`（图片默认打开最大尺寸）。每次 CLI 检索都会冷启动 Python 引擎。
+JSON 结果含 `path`（主文件）和 `openPath`（图片默认打开最大尺寸）。路径属于运行服务的本机，不是 URL。每次一次性 CLI 检索都会冷启动 Python 引擎。
 
 播放器路径可在 `AssetsLibrarySystem.Avalonia/appsettings.json` 的 `PlayerPaths` 节配置（PotPlayer/mpv），留空时自动探测 PATH 与常见安装目录。
 

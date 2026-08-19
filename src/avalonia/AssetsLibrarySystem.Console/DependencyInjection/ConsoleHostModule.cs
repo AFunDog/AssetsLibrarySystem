@@ -1,4 +1,5 @@
 using AssetsLibrarySystem.Application.Infrastructure;
+using AssetsLibrarySystem.ConsoleHost.AgentTools;
 using Autofac;
 
 namespace AssetsLibrarySystem.ConsoleHost.DependencyInjection;
@@ -14,6 +15,22 @@ public sealed class ConsoleHostModule : Module
             .SingleInstance();
 
         builder.RegisterType<ConsoleCommandRunner>()
+            .AsSelf()
+            .SingleInstance();
+
+        builder.RegisterType<AgentToolInvoker>()
+            .AsSelf()
+            .SingleInstance();
+
+        builder.RegisterType<ClipExtractionService>()
+            .AsSelf()
+            .SingleInstance();
+
+        builder.RegisterType<AgentDiagnosticsService>()
+            .AsSelf()
+            .SingleInstance();
+
+        builder.RegisterType<AgentConfigurationService>()
             .AsSelf()
             .SingleInstance();
     }
