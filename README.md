@@ -15,7 +15,8 @@
 
 当前桌面端以 **进程内嵌入 Python.NET** 调用模型网关逻辑（`BaseUrl = in-process`），不再提供独立 HTTP 服务（FastAPI/uvicorn 已移除）。
 桌面端会把素材描述和向量集中保存到本地 SQLite，通过本地 exact/HNSW 完成召回，再调用 embedding/rerank。
-数据库内部使用数值 `libraries.id` 和 `assets.id` 建立外键关系。`asset_uid` 仅保留在 `assets` 表中，用于兼容素材文件旁的同名 `.uid` 文件；路径只作为 `current_path` 保存。
+数据库内部使用数值 `libraries.id` 和 `assets.id` 建立外键关系。`asset_uid` 是库内生成的稳定字符串 ID，不再向素材目录写入 `.uid` 侧写。扫描按「同库路径优先、内容 hash 认移动/重命名」匹配身份；路径只作为 `current_path` 保存。
+同一目录下仅差 `_2x` / `_4x` / `@2x` 等倍率后缀的图片视为一条素材的多个尺寸，只描述和检索一次。已分别入库的变体可用 `scripts/merge_image_resolution_variants.py` 合并。
 结构化描述的主角度键为 **「整体」**（兼容历史数据中的「全面」）。
 扫描发现文件内容 hash 变化时，会将旧描述标为 `stale`、删除旧向量并要求重新打标。
 桌面端现在同时支持托盘常驻模式，主窗口可以隐藏到托盘，快捷键 `Ctrl+Shift+Space` 可弹出极简快速检索窗口。
@@ -58,7 +59,6 @@ README.md
 - Avalonia/.NET
   - 素材库登记
   - 本地目录管理
-  - `.uid` 身份文件维护
   - 素材元数据维护
   - 工作台状态展示
   - 自然语言检索入口
@@ -79,12 +79,53 @@ README.md
   - `dotnet run --project AssetsLibrarySystem.Console -- assets search <query> [--format 视频剪辑] [--top-k 10] --json`（机器可读 JSON 输出，供智能体/脚本调用；结果为片段时含 `startTime`/`endTime` 秒级时间点）
   - `dotnet run --project AssetsLibrarySystem.Console -- assets reindex`
 
-## 智能体检索与截取（CLI 模式）
+## 智能体检索与截取
 
-把本项目作为素材检索工具给智能体/脚本使用时，两步即可：
+把本项目作为本地素材检索工具给外部智能体使用，有三条路。库需要先扫描、生成描述并向量化。
 
-1. **检索**：`assets search <自然语言描述> --format 视频剪辑 --top-k 5 --json`，得到片段级结果（文件路径 + `startTime`/`endTime` + 描述 + 分数）
-2. **截取**：`python scripts/extract_clip.py --input <视频路径> --start <秒> --end <秒> [--output <输出>] [--reencode]`，默认 `-c copy` 关键帧对齐；`--reencode` 用 libx264 逐帧精确
+### 1. MCP（推荐，常驻进程）
+
+```powershell
+dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- mcp
+```
+
+Cursor / Claude Desktop / Grok 配置示例：
+
+```json
+{
+  "mcpServers": {
+    "assets-library": {
+      "command": "dotnet",
+      "args": [
+        "run",
+        "--project",
+        "D:/GitRepository/AssetsLibrarySystem/src/avalonia/AssetsLibrarySystem.Console",
+        "--",
+        "mcp"
+      ]
+    }
+  }
+}
+```
+
+工具：`search_assets`、`list_libraries`、`extract_clip`。stdout 专供 JSON-RPC，日志在 stderr。Python 引擎只在该进程内启动一次。
+
+### 2. Function Calling schema
+
+```powershell
+dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- tools schema
+```
+
+打印 OpenAI 兼容的 `tools` 数组，可直接塞进自行调用的 LLM。
+
+### 3. 一次性 CLI
+
+```powershell
+dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- assets search "黄昏室内" --format 图片 --top-k 5 --json
+python scripts/extract_clip.py --input <视频路径> --start <秒> --end <秒>
+```
+
+JSON 结果含 `path`（主文件）和 `openPath`（图片默认打开最大尺寸）。每次 CLI 检索都会冷启动 Python 引擎。
 
 播放器路径可在 `AssetsLibrarySystem.Avalonia/appsettings.json` 的 `PlayerPaths` 节配置（PotPlayer/mpv），留空时自动探测 PATH 与常见安装目录。
 
@@ -133,6 +174,15 @@ python scripts/migrate_to_surrogate_ids_and_multi_model_vectors.py
 ```
 
 脚本会把旧 `libraries.json` 中的素材库信息迁入数据库，并在修改前创建带 UTC 时间戳的 `.bak` 备份。可通过 `--db <path>` 指定数据库文件；旧 JSON 不在数据库同目录时，可通过 `--libraries-json <path>` 指定。
+
+把已经分别入库的图片分辨率变体（`_2x` / `_4x` 等）合并为同一条素材时，先关闭桌面端和控制台：
+
+```powershell
+python scripts/merge_image_resolution_variants.py --dry-run
+python scripts/merge_image_resolution_variants.py
+```
+
+脚本只改 SQLite，不删磁盘文件；合并后再扫一次库会补上宽高并刷新 `asset_files`。
 
 ## 剪辑素材整体摘要重算
 

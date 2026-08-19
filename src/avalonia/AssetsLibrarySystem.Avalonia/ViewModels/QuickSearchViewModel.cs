@@ -261,7 +261,8 @@ public partial class QuickSearchViewModel : ObservableObject
 
         try
         {
-            var path = Path.GetFullPath(result.AssetPath);
+            var openPath = string.IsNullOrWhiteSpace(result.OpenPath) ? result.AssetPath : result.OpenPath;
+            var path = Path.GetFullPath(openPath);
 
             // 视频剪辑片段结果：先定位文件位置，再按 PotPlayer → mpv → 系统默认 顺序打开
             if (result.IsSegmentResult

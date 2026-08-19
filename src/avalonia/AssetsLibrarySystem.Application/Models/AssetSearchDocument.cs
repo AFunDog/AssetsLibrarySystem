@@ -51,6 +51,11 @@ public sealed class AssetSearchDocument
         get => CurrentPath;
         set => CurrentPath = value;
     }
+
+    /// <summary>默认打开路径（图片为最大尺寸；无线索时等于 CurrentPath）</summary>
+    public string OpenPath { get; set; } = string.Empty;
+
+    public SearchAssetFileVariant[] FileVariants { get; set; } = [];
     public string Description { get; set; } = string.Empty;
     public DateTimeOffset? GeneratedAt { get; set; }
     public float? EmbeddingSimilarity { get; set; }
@@ -90,6 +95,13 @@ public sealed class AssetSearchDocument
 
     /// <summary>搜索匹配高亮分段（由 ViewModel 在搜索完成后设置）</summary>
     public IReadOnlyList<HighlightSegment> HighlightedDescription { get; set; } = [];
+}
+
+public sealed class SearchAssetFileVariant
+{
+    public string Path { get; init; } = string.Empty;
+    public int ScaleX { get; init; } = 1;
+    public long FileSize { get; init; }
 }
 
 public sealed record AssetSearchResponseDocument(

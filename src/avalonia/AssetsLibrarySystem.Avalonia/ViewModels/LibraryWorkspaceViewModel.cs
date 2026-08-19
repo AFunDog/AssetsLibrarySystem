@@ -1112,11 +1112,14 @@ public sealed partial class LibraryWorkspaceViewModel : ObservableObject
             }
             currentNode.Children.Add(new AssetLibraryTreeNode
             {
-                DisplayName = asset.Name, MetaLabel = asset.DescriptionStatusLabel,
+                DisplayName = asset.Name,
+                MetaLabel = asset.VariantCount > 1
+                    ? $"{asset.DescriptionStatusLabel} · {asset.VariantCount} 个尺寸"
+                    : asset.DescriptionStatusLabel,
                 CategorySummary = asset.Stage, TypeLabel = asset.AssetType,
                 StatusLabel = asset.FileSizeLabel, PathLabel = asset.RelativePath,
                 Summary = asset.Summary, IconKind = "File",
-                FullPath = asset.LocalPath, Kind = AssetLibraryTreeNodeKind.File,
+                FullPath = asset.PreferredOpenPath, Kind = AssetLibraryTreeNodeKind.File,
                 Library = library, Asset = asset
             });
         }
@@ -1343,6 +1346,7 @@ public sealed partial class LibraryWorkspaceViewModel : ObservableObject
     {
         UpdateSelectedAssetDetails(value);
     }
+
 }
 
 /// <summary>空实现，用于设计时模式，不访问数据库</summary>

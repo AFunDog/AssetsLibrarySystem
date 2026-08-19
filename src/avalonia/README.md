@@ -15,9 +15,11 @@ src/avalonia/
 `AssetLibraryService` 负责扫描编排、身份匹配和 SQLite 持久化，纯文件系统职责拆分为：
 
 - `AssetFileScanner`：支持格式判断与目录枚举
-- `AssetUidSidecarStore`：UID 生成及 `.uid` 侧写读写
 - `AssetContentHasher`：SHA-256 内容指纹与扫描期缓存
 - `AssetRecordFormatter`：标签与展示摘要生成
+
+扫描身份：同库 `current_path` 命中视为同一条素材；路径未命中时用内容 hash 识别移动/重命名（旧路径文件已不存在才复用）；hash 相同但旧文件仍在则视为副本并新建记录。`asset_uid` 只写 SQLite，不在素材旁落盘。扫描遇到本程序历史写入的 `.uid` 侧写会删除。
+图片还会按同目录逻辑名合并分辨率变体（`_2x` / `_4x` / `@2x`），主文件用于描述和缩略图，最大尺寸用于打开/定位。`_监控` 这类语义后缀不会合并。
 
 用户设置采用 500ms 防抖保存，并通过同目录临时文件原子替换；应用退出释放容器时会刷新最后一次待保存修改。
 
@@ -37,7 +39,7 @@ src/avalonia/
 
 | 功能 | 说明 |
 |---|---|
-| **素材库管理** | 目录扫描、SHA256 去重、UID 侧写文件、SQLite 持久化 |
+| **素材库管理** | 目录扫描、路径 + SHA256 身份匹配、SQLite 持久化 |
 | **描述生成** | 调用 Python 后端 AI 模型，生成多角度结构化描述 |
 | **语义搜索** | 本地 HNSW 近似召回 + 远程精排 + 混合评分 |
 | **搜索索引** | 向量持久化 + HNSW 图文件持久化 + 指纹校验 |
@@ -93,8 +95,10 @@ dotnet run --project AssetsLibrarySystem.Console -- assets describe --library <k
 dotnet run --project AssetsLibrarySystem.Console -- assets describe-dir --library <key> --folder <相对路径>
 dotnet run --project AssetsLibrarySystem.Console -- assets split --library <key> --asset <key> [--start <秒>] [--end <秒>]
 dotnet run --project AssetsLibrarySystem.Console -- assets vectorize-missing [--library <key>]
-dotnet run --project AssetsLibrarySystem.Console -- assets search <查询文本> [--top-k <n>] [--format <素材类型>]
+dotnet run --project AssetsLibrarySystem.Console -- assets search <查询文本> [--top-k <n>] [--format <素材类型>] [--json]
 dotnet run --project AssetsLibrarySystem.Console -- assets reindex
+dotnet run --project AssetsLibrarySystem.Console -- tools schema
+dotnet run --project AssetsLibrarySystem.Console -- mcp
 
 # Token/费用统计（描述/向量化/检索等所有 API 调用自动累计持久化到 SQLite 流水表）
 dotnet run --project AssetsLibrarySystem.Console -- assets usage [--library <key>] [--asset <key>] [--limit <n>]

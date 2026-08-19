@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -70,6 +72,8 @@ public sealed partial class AssetDetailViewModel : ObservableObject
                 OnPropertyChanged(nameof(IsImageAssetSelected));
                 OnPropertyChanged(nameof(IsTextAssetSelected));
                 OnPropertyChanged(nameof(IsMediaAssetSelected));
+                OnPropertyChanged(nameof(SelectedAssetVariants));
+                OnPropertyChanged(nameof(HasMultipleVariants));
             }
 
             if (e.PropertyName == nameof(Workspace.SelectedAssetDescriptionText) ||
@@ -148,6 +152,11 @@ public sealed partial class AssetDetailViewModel : ObservableObject
     /// <summary>当前选中素材是否为图片（控制预览与字段布局）</summary>
     public bool IsImageAssetSelected => Workspace.SelectedAssetType == "图片";
 
+    public IReadOnlyList<AssetFileVariant> SelectedAssetVariants
+        => Workspace.SelectedAsset?.Variants ?? [];
+
+    public bool HasMultipleVariants => SelectedAssetVariants.Count > 1;
+
     /// <summary>当前选中素材是否为文本</summary>
     public bool IsTextAssetSelected => Workspace.SelectedAssetType == "文本";
 
@@ -171,6 +180,39 @@ public sealed partial class AssetDetailViewModel : ObservableObject
 
     [ObservableProperty]
     public partial string NewTagText { get; set; } = string.Empty;
+
+    [RelayCommand]
+    private void RevealVariant(AssetFileVariant? variant)
+    {
+        var path = variant?.FilePath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = "explorer.exe",
+            UseShellExecute = true,
+            Arguments = $"/select,\"{Path.GetFullPath(path)}\""
+        });
+    }
+
+    [RelayCommand]
+    private void OpenPreferredVariant()
+    {
+        var path = Workspace.SelectedAsset?.PreferredOpenPath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            return;
+        }
+
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = Path.GetFullPath(path),
+            UseShellExecute = true
+        });
+    }
 
     [RelayCommand]
     private async Task AddTagAsync()

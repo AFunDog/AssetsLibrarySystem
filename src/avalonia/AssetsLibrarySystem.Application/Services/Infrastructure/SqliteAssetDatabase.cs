@@ -140,6 +140,29 @@ public sealed class SqliteAssetDatabase : IAssetDatabase
             CREATE UNIQUE INDEX IF NOT EXISTS ux_assets_asset_uid
                 ON assets(asset_uid);
 
+            CREATE TABLE IF NOT EXISTS asset_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                file_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                scale_x INTEGER NOT NULL DEFAULT 1,
+                width INTEGER NULL,
+                height INTEGER NULL,
+                file_size INTEGER NOT NULL,
+                content_hash TEXT NOT NULL,
+                modified_time_utc TEXT NOT NULL,
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            DROP INDEX IF EXISTS ux_asset_files_file_path;
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_asset_files_asset_path
+                ON asset_files(asset_id, file_path);
+            CREATE INDEX IF NOT EXISTS ix_asset_files_file_path
+                ON asset_files(file_path);
+            CREATE INDEX IF NOT EXISTS ix_asset_files_asset_id
+                ON asset_files(asset_id);
+
             CREATE TABLE IF NOT EXISTS asset_metadata (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
@@ -506,6 +529,29 @@ public sealed class SqliteAssetDatabase : IAssetDatabase
                 ON assets(current_path);
             CREATE UNIQUE INDEX IF NOT EXISTS ux_assets_asset_uid
                 ON assets(asset_uid);
+
+            CREATE TABLE IF NOT EXISTS asset_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                file_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                scale_x INTEGER NOT NULL DEFAULT 1,
+                width INTEGER NULL,
+                height INTEGER NULL,
+                file_size INTEGER NOT NULL,
+                content_hash TEXT NOT NULL,
+                modified_time_utc TEXT NOT NULL,
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            DROP INDEX IF EXISTS ux_asset_files_file_path;
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_asset_files_asset_path
+                ON asset_files(asset_id, file_path);
+            CREATE INDEX IF NOT EXISTS ix_asset_files_file_path
+                ON asset_files(file_path);
+            CREATE INDEX IF NOT EXISTS ix_asset_files_asset_id
+                ON asset_files(asset_id);
 
             CREATE TABLE IF NOT EXISTS asset_metadata (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

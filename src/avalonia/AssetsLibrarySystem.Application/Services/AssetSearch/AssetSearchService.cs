@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AssetsLibrarySystem.Application.Infrastructure;
 using AssetsLibrarySystem.Application.Models;
+using AssetsLibrarySystem.Application.Services.AssetLibrary;
 using AssetsLibrarySystem.Application.Services.Infrastructure;
 using Serilog;
 
@@ -15,17 +16,20 @@ public sealed class AssetSearchService : IAssetSearchService
     private ISearchModelOptionsProvider SearchModelOptionsProvider { get; }
     private IVectorRecordRepository VectorRecordRepository { get; }
     private IAssetSearchPipeline SearchPipeline { get; }
+    private AssetFileLookup AssetFileLookup { get; }
 
     public AssetSearchService(
         IAssetDatabase assetDatabase,
         ISearchModelOptionsProvider searchModelOptionsProvider,
         IVectorRecordRepository vectorRecordRepository,
-        IAssetSearchPipeline searchPipeline)
+        IAssetSearchPipeline searchPipeline,
+        AssetFileLookup assetFileLookup)
     {
         AssetDatabase = assetDatabase;
         SearchModelOptionsProvider = searchModelOptionsProvider;
         VectorRecordRepository = vectorRecordRepository;
         SearchPipeline = searchPipeline;
+        AssetFileLookup = assetFileLookup;
     }
 
     public async Task<AssetSearchResponseDocument> SearchAsync(
@@ -38,7 +42,7 @@ public sealed class AssetSearchService : IAssetSearchService
         int rerankTopK = 50,
         CancellationToken ct = default)
     {
-        return await SearchPipeline.ExecuteAsync(
+        var response = await SearchPipeline.ExecuteAsync(
             new AssetSearchPipelineRequest(
                 backendBaseUrl,
                 query,
@@ -48,6 +52,8 @@ public sealed class AssetSearchService : IAssetSearchService
                 expandedCandidateTopK,
                 rerankTopK),
             ct).ConfigureAwait(false);
+        await AssetFileLookup.ApplyToAsync(response.Results, ct).ConfigureAwait(false);
+        return response;
     }
 
     public async Task<AssetReindexResponseDocument> ReindexAsync(CancellationToken ct = default)

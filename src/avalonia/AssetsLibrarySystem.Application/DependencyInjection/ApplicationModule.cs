@@ -90,6 +90,10 @@ public sealed class AssetLibraryModule : Module
         builder.RegisterType<AssetLibraryService>()
             .As<IAssetLibraryService>()
             .SingleInstance();
+
+        builder.RegisterType<AssetFileLookup>()
+            .AsSelf()
+            .SingleInstance();
     }
 }
 

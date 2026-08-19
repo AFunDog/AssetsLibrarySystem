@@ -113,7 +113,8 @@ public sealed partial class LibraryPageViewModel : ObservableObject
         if (node is null || string.IsNullOrWhiteSpace(node.FullPath))
             return;
 
-        var path = System.IO.Path.GetFullPath(node.FullPath);
+        var revealPath = node.Asset?.PreferredOpenPath ?? node.FullPath;
+        var path = System.IO.Path.GetFullPath(revealPath);
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo

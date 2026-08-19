@@ -94,7 +94,8 @@ public sealed partial class AssetSearchPanelViewModel : ObservableObject
             return;
         }
 
-        var path = Path.GetFullPath(result.AssetPath);
+        var openPath = string.IsNullOrWhiteSpace(result.OpenPath) ? result.AssetPath : result.OpenPath;
+        var path = Path.GetFullPath(openPath);
         try
         {
             Process.Start(new ProcessStartInfo

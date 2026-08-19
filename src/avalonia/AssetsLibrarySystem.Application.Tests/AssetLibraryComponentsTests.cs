@@ -22,23 +22,6 @@ public sealed class AssetLibraryComponentsTests
     }
 
     [Fact]
-    public void UidSidecarStore_WritesAndReadsUid()
-    {
-        using var temp = new TemporaryDirectory();
-        var assetPath = Path.Combine(temp.Path, "sample.mp4");
-        var sidecarPath = AssetUidSidecarStore.GetSidecarPath(assetPath);
-        var store = new AssetUidSidecarStore();
-        var uid = AssetUidSidecarStore.GenerateUid();
-
-        store.Write(sidecarPath, uid);
-        var result = store.Read(sidecarPath, new FileInfo(sidecarPath), out var hasSidecar);
-
-        Assert.True(hasSidecar);
-        Assert.Equal(uid, result);
-        Assert.StartsWith("asset_", uid, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void ContentHasher_ReusesUnchangedFileHash()
     {
         using var temp = new TemporaryDirectory();

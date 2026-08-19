@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 
 namespace AssetsLibrarySystem.Application.Models;
 
@@ -75,13 +77,35 @@ public sealed class ManagedAssetRecord : ObservableModel
     public string RelativePath { get; init; } = string.Empty;
     public string LocalPath { get; init; } = string.Empty;
     public string CurrentPath => LocalPath;
+
+    /// <summary>同一素材的全部文件（含主文件）。旧记录可能为空。</summary>
+    public IReadOnlyList<AssetFileVariant> Variants { get; init; } = [];
+
+    public int VariantCount => Variants.Count > 0 ? Variants.Count : 1;
+
+    /// <summary>打开/定位默认用最大倍率文件；无线索时回退主路径。</summary>
+    public string PreferredOpenPath
+    {
+        get
+        {
+            if (Variants.Count == 0)
+            {
+                return LocalPath;
+            }
+
+            return Variants
+                .OrderByDescending(item => item.ScaleX)
+                .ThenByDescending(item => item.FileSize)
+                .Select(item => item.FilePath)
+                .First();
+        }
+    }
+
     public string ContentHash { get; init; } = string.Empty;
     public string ObservedHash { get; init; } = string.Empty;
     public string MetadataStatus { get; init; } = string.Empty;
     public long FileSize { get; init; }
     public DateTimeOffset ModifiedTimeUtc { get; init; }
-    public bool HasUidSidecar { get; init; }
-
     public bool IsDescribed
     {
         get => field;
@@ -110,6 +134,62 @@ public sealed class ManagedAssetRecord : ObservableModel
         get => field;
         set => SetProperty(ref field, value);
     } = string.Empty;
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return $"{bytes} B";
+        }
+
+        if (bytes < 1024 * 1024)
+        {
+            return $"{bytes / 1024d:F1} KB";
+        }
+
+        if (bytes < 1024L * 1024 * 1024)
+        {
+            return $"{bytes / 1024d / 1024:F1} MB";
+        }
+
+        return $"{bytes / 1024d / 1024 / 1024:F1} GB";
+    }
+}
+
+public sealed class AssetFileVariant
+{
+    public string FilePath { get; init; } = string.Empty;
+    public string FileName { get; init; } = string.Empty;
+    public int ScaleX { get; init; } = 1;
+    public int? Width { get; init; }
+    public int? Height { get; init; }
+    public long FileSize { get; init; }
+    public bool IsPrimary { get; init; }
+    public bool IsPreferredOpen { get; init; }
+
+    public string ScaleLabel => $"{ScaleX}×";
+
+    public string DimensionLabel => Width is > 0 && Height is > 0 ? $"{Width}×{Height}" : string.Empty;
+
+    public string FileSizeLabel => FormatFileSize(FileSize);
+
+    public string RoleLabel
+    {
+        get
+        {
+            if (IsPrimary && IsPreferredOpen)
+            {
+                return "描述/打开";
+            }
+
+            if (IsPrimary)
+            {
+                return "描述用";
+            }
+
+            return IsPreferredOpen ? "打开用" : string.Empty;
+        }
+    }
 
     private static string FormatFileSize(long bytes)
     {

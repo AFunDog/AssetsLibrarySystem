@@ -197,6 +197,22 @@ public sealed class LibraryCrudTests : IAsyncDisposable
                     created_by TEXT NOT NULL,
                     uid_version INTEGER NOT NULL DEFAULT 1
                 );
+                CREATE TABLE IF NOT EXISTS asset_files (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                    file_path TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    scale_x INTEGER NOT NULL DEFAULT 1,
+                    width INTEGER NULL,
+                    height INTEGER NULL,
+                    file_size INTEGER NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    modified_time_utc TEXT NOT NULL,
+                    is_primary INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(asset_id, file_path)
+                );
                 CREATE TABLE IF NOT EXISTS asset_metadata (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,

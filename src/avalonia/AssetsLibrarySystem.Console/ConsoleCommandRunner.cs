@@ -10,6 +10,7 @@ using AssetsLibrarySystem.Application.Services.AssetLibrary;
 using AssetsLibrarySystem.Application.Services.AssetSearch;
 using AssetsLibrarySystem.Application.Services.BackendLauncher;
 using AssetsLibrarySystem.Application.UseCases.AssetOperations;
+using AssetsLibrarySystem.ConsoleHost.Mcp;
 
 namespace AssetsLibrarySystem.ConsoleHost;
 
@@ -64,6 +65,7 @@ public sealed class ConsoleCommandRunner
             {
                 "libraries" => await RunLibrariesAsync(args.Skip(1).ToArray()),
                 "assets" => await RunAssetsAsync(args.Skip(1).ToArray()),
+                "tools" => RunToolsCommand(args.Skip(1).ToArray()),
                 _ => await RunLegacyShortcutAsync(args),
             };
         }
@@ -1171,6 +1173,8 @@ public sealed class ConsoleCommandRunner
                 assetName = r.AssetName,
                 assetType = r.AssetType,
                 assetPath = r.CurrentPath,
+                openPath = string.IsNullOrWhiteSpace(r.OpenPath) ? r.CurrentPath : r.OpenPath,
+                variants = r.FileVariants.Select(file => new { path = file.Path, scaleX = file.ScaleX }),
                 isSegment = r.SegmentIndex is not null,
                 segmentIndex = r.SegmentIndex,
                 startTime = r.StartTime,
@@ -1234,6 +1238,12 @@ public sealed class ConsoleCommandRunner
               assets search <query> [--candidate-top-k <n>] [--top-k <n>] [--format <assetFormat>] [--json]
               assets usage [--library <libraryId|libraryName|rootPath>] [--asset <assetId|relativePath|fileName>] [--limit <n>]
               assets reindex
+              tools schema
+              mcp
+
+            智能体:
+              tools schema     打印 OpenAI Function Calling JSON
+              mcp              启动 MCP stdio 服务器（日志走 stderr）
 
             示例:
               libraries add D:\Data\WebGal
@@ -1290,6 +1300,24 @@ public sealed class ConsoleCommandRunner
     private static int PrintAssetHelpAndFail()
     {
         PrintAssetHelp();
+        return 1;
+    }
+
+    private static int RunToolsCommand(string[] args)
+    {
+        if (args.Length == 0 || IsHelp(args[0]))
+        {
+            Console.WriteLine("tools schema    打印 OpenAI Function Calling JSON");
+            return 0;
+        }
+
+        if (string.Equals(args[0], "schema", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine(ToolSchemaExporter.ExportOpenAiToolsJson());
+            return 0;
+        }
+
+        Console.Error.WriteLine($"未知 tools 子命令：{args[0]}");
         return 1;
     }
 

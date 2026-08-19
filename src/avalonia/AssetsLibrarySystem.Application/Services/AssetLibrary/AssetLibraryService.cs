@@ -18,6 +18,7 @@ namespace AssetsLibrarySystem.Application.Services.AssetLibrary;
 public sealed class AssetLibraryService : IAssetLibraryService
 {
     private const string SystemCreatedBy = "AssetsLibrarySystem";
+    private const long MaxLegacyUidSidecarBytes = 8 * 1024;
 
     private IDatabaseWriteQueue WriteQueue { get; }
     private IAssetDatabase AssetDatabase { get; }
@@ -28,7 +29,6 @@ public sealed class AssetLibraryService : IAssetLibraryService
         WriteIndented = true
     };
     private AssetFileScanner FileScanner { get; } = new();
-    private AssetUidSidecarStore UidSidecarStore { get; } = new();
     private AssetContentHasher ContentHasher { get; } = new();
 
     public AssetLibraryService(
@@ -128,13 +128,50 @@ public sealed class AssetLibraryService : IAssetLibraryService
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        await Parallel.ForEachAsync(paths, new ParallelOptions
+        var imageCandidates = new List<ImageVariantCandidate>();
+        var otherPaths = new List<string>();
+        foreach (var path in paths)
+        {
+            if (!isClipLibrary && FileScanner.Classify(path) == "图片")
+            {
+                imageCandidates.Add(new ImageVariantCandidate(path, new FileInfo(path).Length));
+            }
+            else
+            {
+                otherPaths.Add(path);
+            }
+        }
+
+        var groups = new List<(string PrimaryPath, IReadOnlyList<ImageVariantMember> Members)>(
+            otherPaths.Count + imageCandidates.Count);
+        foreach (var imageGroup in ImageVariantGrouper.GroupImages(imageCandidates))
+        {
+            groups.Add((imageGroup.PrimaryPath, imageGroup.Members));
+        }
+
+        foreach (var path in otherPaths)
+        {
+            var fileName = Path.GetFileName(path);
+            var parsed = ImageVariantGrouper.Parse(fileName);
+            var member = new ImageVariantMember(
+                Path.GetFullPath(path),
+                Path.GetDirectoryName(Path.GetFullPath(path)) ?? string.Empty,
+                fileName,
+                parsed.LogicalName,
+                parsed.ScaleX,
+                parsed.HasExplicitScale,
+                new FileInfo(path).Length);
+            groups.Add((member.FullPath, [member]));
+        }
+
+        await Parallel.ForEachAsync(groups, new ParallelOptions
         {
             CancellationToken = ct,
             MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount)
-        }, async (path, token) =>
+        }, async (group, token) =>
         {
-            var record = await ImportOrRefreshAssetAsync(library, path, scanAt, descriptionTableExists, stats, token);
+            var record = await ImportOrRefreshAssetAsync(
+                library, group.PrimaryPath, group.Members, scanAt, descriptionTableExists, stats, token);
             records.Add(record);
         });
 
@@ -157,6 +194,7 @@ public sealed class AssetLibraryService : IAssetLibraryService
     private async Task<ManagedAssetRecord> ImportOrRefreshAssetAsync(
         LibraryWorkspace library,
         string fullPath,
+        IReadOnlyList<ImageVariantMember> members,
         DateTimeOffset scanAt,
         bool descriptionTableExists,
         ScanHashStats stats,
@@ -165,89 +203,47 @@ public sealed class AssetLibraryService : IAssetLibraryService
         var normalizedPath = Path.GetFullPath(fullPath);
         var relativePath = Path.GetRelativePath(library.RootPath, normalizedPath);
         var fileInfo = new FileInfo(normalizedPath);
+        foreach (var member in members)
+        {
+            TryDeleteLegacyUidSidecar(member.FullPath);
+        }
         var assetType = library.Kind == LibraryKind.Clip
             ? FileScanner.ClassifyForClipLibrary(normalizedPath)
             : FileScanner.Classify(normalizedPath);
         var extension = fileInfo.Extension.TrimStart('.').ToLowerInvariant();
-        var sidecarPath = AssetUidSidecarStore.GetSidecarPath(normalizedPath);
-        var sidecarInfo = new FileInfo(sidecarPath);
-        var sidecarUid = UidSidecarStore.Read(sidecarPath, sidecarInfo, out var hasUidSidecar);
 
-        AssetDbRecord? assetRecord;
         var currentHash = string.Empty;
-        string stage = "已识别";
-        string aiState = "身份已确认";
+        var stage = "已识别";
+        var aiState = "身份已确认";
         await using var connection = await AssetDatabase.OpenConnectionAsync(ct);
 
-        if (!string.IsNullOrWhiteSpace(sidecarUid))
+        var memberPaths = members.Count == 0
+            ? [normalizedPath]
+            : members.Select(item => item.FullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var matches = FindAssetsTouchingPaths(connection, library.Id, memberPaths);
+        AssetDbRecord? assetRecord;
+        if (matches.Count > 1)
         {
-            assetRecord = TryGetAssetByUid(connection, sidecarUid!);
-            // 素材级手动类型覆盖（视频 ↔ 视频剪辑）优先于扫描派生类型，扫描不还原
-            if (assetRecord is not null
-                && IsVideoLikeType(assetRecord.AssetType)
-                && IsVideoLikeType(assetType)
-                && !string.Equals(assetRecord.AssetType, assetType, StringComparison.Ordinal))
-            {
-                assetType = assetRecord.AssetType;
-            }
-
-            if (assetRecord is null)
-            {
-                currentHash = ContentHasher.GetHash(normalizedPath, fileInfo, stats);
-                assetRecord = await CreateOrUpdateAssetAsync(
-                    library,
-                    assetUid: sidecarUid!,
-                    assetName: fileInfo.Name,
-                    assetType: assetType,
-                    currentPath: normalizedPath,
-                    contentHash: currentHash,
-                    observedHash: currentHash,
-                    fileSize: fileInfo.Length,
-                    modifiedTimeUtc: fileInfo.LastWriteTimeUtc,
-                    status: "ok",
-                    scanAt: scanAt);
-                await EnsureAssetMetadataAsync(assetRecord.Id, "pending", scanAt, ct);
-                stage = "已迁入";
-                aiState = "待生成描述与向量";
-            }
-            else if (AssetContentHasher.CanReuseStoredHash(assetRecord.FileSize, assetRecord.ModifiedTimeUtc, fileInfo))
+            assetRecord = PickSurvivor(connection, matches, normalizedPath);
+            var losers = matches.Where(item => item.Id != assetRecord.Id).ToList();
+            await MergeDuplicateAssetsAsync(assetRecord, losers, ct);
+        }
+        else
+        {
+            assetRecord = matches.Count == 1 ? matches[0] : TryGetAssetByPath(connection, library.Id, normalizedPath);
+        }
+        if (assetRecord is not null)
+        {
+            assetType = PreserveManualVideoType(assetRecord, assetType);
+            if (AssetContentHasher.CanReuseStoredHash(assetRecord.FileSize, assetRecord.ModifiedTimeUtc, fileInfo))
             {
                 currentHash = assetRecord.ContentHash;
                 stats.IncrementReusedHashCount();
                 ContentHasher.CacheHash(normalizedPath, fileInfo, currentHash);
-                if (IsSameAssetSnapshot(
-                        assetRecord,
-                        library.Id,
-                        fileInfo.Name,
-                        assetType,
-                        normalizedPath,
-                        currentHash,
-                        currentHash,
-                        fileInfo.Length,
-                        fileInfo.LastWriteTimeUtc,
-                        "ok"))
-                {
-                    stats.IncrementSkippedPersistCount();
-                }
-                else
-                {
-                    assetRecord = await CreateOrUpdateAssetAsync(
-                        library,
-                        assetUid: assetRecord.AssetUid,
-                        assetName: fileInfo.Name,
-                        assetType: assetType,
-                        currentPath: normalizedPath,
-                        contentHash: currentHash,
-                        observedHash: currentHash,
-                        fileSize: fileInfo.Length,
-                        modifiedTimeUtc: fileInfo.LastWriteTimeUtc,
-                        status: "ok",
-                        scanAt: scanAt,
-                        createdAt: assetRecord.CreatedAt,
-                        createdBy: assetRecord.CreatedBy,
-                        uidVersion: assetRecord.UidVersion);
-                    await EnsureAssetMetadataAsync(assetRecord.Id, "ready", scanAt, ct);
-                }
+                assetRecord = await PersistIfSnapshotChangedAsync(
+                    library, assetRecord, fileInfo, normalizedPath, assetType,
+                    contentHash: currentHash, observedHash: currentHash, status: "ok",
+                    scanAt, stats, ct);
                 stage = "已同步";
                 aiState = "身份已确认";
             }
@@ -256,45 +252,15 @@ public sealed class AssetLibraryService : IAssetLibraryService
                 currentHash = ContentHasher.GetHash(normalizedPath, fileInfo, stats);
                 if (string.Equals(assetRecord.ContentHash, currentHash, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (IsSameAssetSnapshot(
-                            assetRecord,
-                            library.Id,
-                            fileInfo.Name,
-                            assetType,
-                            normalizedPath,
-                            assetRecord.ContentHash,
-                            currentHash,
-                            fileInfo.Length,
-                            fileInfo.LastWriteTimeUtc,
-                            "ok"))
-                    {
-                        stats.IncrementSkippedPersistCount();
-                    }
-                    else
-                    {
-                        assetRecord = await CreateOrUpdateAssetAsync(
-                            library,
-                            assetUid: assetRecord.AssetUid,
-                            assetName: fileInfo.Name,
-                            assetType: assetType,
-                            currentPath: normalizedPath,
-                            contentHash: assetRecord.ContentHash,
-                            observedHash: currentHash,
-                            fileSize: fileInfo.Length,
-                            modifiedTimeUtc: fileInfo.LastWriteTimeUtc,
-                            status: "ok",
-                            scanAt: scanAt,
-                            createdAt: assetRecord.CreatedAt,
-                            createdBy: assetRecord.CreatedBy,
-                            uidVersion: assetRecord.UidVersion);
-                        await EnsureAssetMetadataAsync(assetRecord.Id, "ready", scanAt, ct);
-                    }
+                    assetRecord = await PersistIfSnapshotChangedAsync(
+                        library, assetRecord, fileInfo, normalizedPath, assetType,
+                        contentHash: assetRecord.ContentHash, observedHash: currentHash, status: "ok",
+                        scanAt, stats, ct);
                     stage = "已同步";
                     aiState = "身份已确认";
                 }
                 else
                 {
-                    // 内容指纹变化：接受新 hash，并失效旧描述向量，要求重新打标。
                     assetRecord = await CreateOrUpdateAssetAsync(
                         library,
                         assetUid: assetRecord.AssetUid,
@@ -319,62 +285,22 @@ public sealed class AssetLibraryService : IAssetLibraryService
         else
         {
             currentHash = ContentHasher.GetHash(normalizedPath, fileInfo, stats);
-            assetRecord = TryGetAssetByContentHash(connection, currentHash, normalizedPath);
-            // 素材级手动类型覆盖（视频 ↔ 视频剪辑）优先于扫描派生类型，扫描不还原
-            if (assetRecord is not null
-                && IsVideoLikeType(assetRecord.AssetType)
-                && IsVideoLikeType(assetType)
-                && !string.Equals(assetRecord.AssetType, assetType, StringComparison.Ordinal))
-            {
-                assetType = assetRecord.AssetType;
-            }
-
+            assetRecord = TryGetAssetByContentHash(connection, library.Id, currentHash, normalizedPath);
             if (assetRecord is not null)
             {
-                UidSidecarStore.Write(sidecarPath, assetRecord.AssetUid);
-                if (IsSameAssetSnapshot(
-                        assetRecord,
-                        library.Id,
-                        fileInfo.Name,
-                        assetType,
-                        normalizedPath,
-                        assetRecord.ContentHash,
-                        currentHash,
-                        fileInfo.Length,
-                        fileInfo.LastWriteTimeUtc,
-                        "ok"))
-                {
-                    stats.IncrementSkippedPersistCount();
-                }
-                else
-                {
-                    assetRecord = await CreateOrUpdateAssetAsync(
-                        library,
-                        assetUid: assetRecord.AssetUid,
-                        assetName: fileInfo.Name,
-                        assetType: assetType,
-                        currentPath: normalizedPath,
-                        contentHash: assetRecord.ContentHash,
-                        observedHash: currentHash,
-                        fileSize: fileInfo.Length,
-                        modifiedTimeUtc: fileInfo.LastWriteTimeUtc,
-                        status: "ok",
-                        scanAt: scanAt,
-                        createdAt: assetRecord.CreatedAt,
-                        createdBy: assetRecord.CreatedBy,
-                        uidVersion: assetRecord.UidVersion);
-                    await EnsureAssetMetadataAsync(assetRecord.Id, "ready", scanAt, ct);
-                }
-                stage = "已识别";
-                aiState = "按内容指纹补写 uid";
+                assetType = PreserveManualVideoType(assetRecord, assetType);
+                assetRecord = await PersistIfSnapshotChangedAsync(
+                    library, assetRecord, fileInfo, normalizedPath, assetType,
+                    contentHash: assetRecord.ContentHash, observedHash: currentHash, status: "ok",
+                    scanAt, stats, ct);
+                stage = "已移动";
+                aiState = "身份已确认";
             }
-            if (assetRecord is null)
+            else
             {
-                var assetUid = AssetUidSidecarStore.GenerateUid();
-                UidSidecarStore.Write(sidecarPath, assetUid);
                 assetRecord = await CreateOrUpdateAssetAsync(
                     library,
-                    assetUid: assetUid,
+                    assetUid: GenerateAssetUid(),
                     assetName: fileInfo.Name,
                     assetType: assetType,
                     currentPath: normalizedPath,
@@ -390,6 +316,8 @@ public sealed class AssetLibraryService : IAssetLibraryService
             }
         }
 
+        var variants = await ReplaceAssetFilesAsync(assetRecord.Id, members, normalizedPath, scanAt, stats, ct);
+
         var descriptionMetaStatus = descriptionTableExists
             ? ReadDescriptionMetadataStatus(connection, assetRecord.Id)
             : null;
@@ -404,7 +332,7 @@ public sealed class AssetLibraryService : IAssetLibraryService
 
         if (isDescribed && isDescriptionStale)
         {
-            stage = string.IsNullOrWhiteSpace(stage) || stage is "已同步" or "已识别" ? "内容已变化" : stage;
+            stage = string.IsNullOrWhiteSpace(stage) || stage is "已同步" or "已识别" or "已移动" ? "内容已变化" : stage;
             aiState = "描述已过期，需重新生成";
         }
         else if (isDescribed)
@@ -422,12 +350,12 @@ public sealed class AssetLibraryService : IAssetLibraryService
             AssetType = assetType,
             RelativePath = relativePath,
             LocalPath = normalizedPath,
+            Variants = variants,
             ContentHash = assetRecord.ContentHash,
             ObservedHash = assetRecord.ObservedHash,
             MetadataStatus = assetRecord.Status,
             FileSize = fileInfo.Length,
             ModifiedTimeUtc = fileInfo.LastWriteTimeUtc,
-            HasUidSidecar = hasUidSidecar,
             IsDescribed = isDescribed,
             IsVectorized = isVectorized,
             Summary = summary,
@@ -436,6 +364,54 @@ public sealed class AssetLibraryService : IAssetLibraryService
             Stage = stage,
             AiState = aiState
         };
+    }
+
+    private async Task<AssetDbRecord> PersistIfSnapshotChangedAsync(
+        LibraryWorkspace library,
+        AssetDbRecord assetRecord,
+        FileInfo fileInfo,
+        string normalizedPath,
+        string assetType,
+        string contentHash,
+        string observedHash,
+        string status,
+        DateTimeOffset scanAt,
+        ScanHashStats stats,
+        CancellationToken ct)
+    {
+        if (IsSameAssetSnapshot(
+                assetRecord,
+                library.Id,
+                fileInfo.Name,
+                assetType,
+                normalizedPath,
+                contentHash,
+                observedHash,
+                fileInfo.Length,
+                fileInfo.LastWriteTimeUtc,
+                status))
+        {
+            stats.IncrementSkippedPersistCount();
+            return assetRecord;
+        }
+
+        var updated = await CreateOrUpdateAssetAsync(
+            library,
+            assetUid: assetRecord.AssetUid,
+            assetName: fileInfo.Name,
+            assetType: assetType,
+            currentPath: normalizedPath,
+            contentHash: contentHash,
+            observedHash: observedHash,
+            fileSize: fileInfo.Length,
+            modifiedTimeUtc: fileInfo.LastWriteTimeUtc,
+            status: status,
+            scanAt: scanAt,
+            createdAt: assetRecord.CreatedAt,
+            createdBy: assetRecord.CreatedBy,
+            uidVersion: assetRecord.UidVersion);
+        await EnsureAssetMetadataAsync(updated.Id, "ready", scanAt, ct);
+        return updated;
     }
 
     private Task<AssetDbRecord> CreateOrUpdateAssetAsync(
@@ -733,85 +709,422 @@ public sealed class AssetLibraryService : IAssetLibraryService
         return command.ExecuteScalar() as string;
     }
 
-    private AssetDbRecord? TryGetAssetByUid(SqliteConnection connection, string assetUid)
+    private const string AssetSelectSql = """
+        SELECT
+            id,
+            asset_uid,
+            library_id,
+            asset_name,
+            asset_type,
+            current_path,
+            content_hash,
+            observed_hash,
+            file_size,
+            modified_time_utc,
+            status,
+            created_at,
+            updated_at,
+            created_by,
+            uid_version
+        FROM assets
+        """;
+
+    private AssetDbRecord? TryGetAssetByPath(SqliteConnection connection, long libraryId, string currentPath)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT
-                id,
-                asset_uid,
-                library_id,
-                asset_name,
-                asset_type,
-                current_path,
-                content_hash,
-                observed_hash,
-                file_size,
-                modified_time_utc,
-                status,
-                created_at,
-                updated_at,
-                created_by,
-                uid_version
-            FROM assets
-            WHERE asset_uid = $asset_uid
+        command.CommandText = $"""
+            {AssetSelectSql}
+            WHERE library_id = $library_id
+              AND current_path = $current_path COLLATE NOCASE
             LIMIT 1;
             """;
-        AddParameter(command, "$asset_uid", assetUid);
+        AddParameter(command, "$library_id", libraryId);
+        AddParameter(command, "$current_path", currentPath);
 
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadAssetDbRecord(reader) : null;
     }
 
+    private List<AssetDbRecord> FindAssetsTouchingPaths(
+        SqliteConnection connection,
+        long libraryId,
+        IReadOnlyList<string> paths)
+    {
+        var found = new Dictionary<long, AssetDbRecord>();
+        var filesTableExists = TableExists(connection, "asset_files");
+        foreach (var path in paths)
+        {
+            var byCurrent = TryGetAssetByPath(connection, libraryId, path);
+            if (byCurrent is not null)
+            {
+                found[byCurrent.Id] = byCurrent;
+            }
+
+            if (!filesTableExists)
+            {
+                continue;
+            }
+
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT
+                    a.id,
+                    a.asset_uid,
+                    a.library_id,
+                    a.asset_name,
+                    a.asset_type,
+                    a.current_path,
+                    a.content_hash,
+                    a.observed_hash,
+                    a.file_size,
+                    a.modified_time_utc,
+                    a.status,
+                    a.created_at,
+                    a.updated_at,
+                    a.created_by,
+                    a.uid_version
+                FROM assets AS a
+                INNER JOIN asset_files AS f ON f.asset_id = a.id
+                WHERE a.library_id = $library_id
+                  AND f.file_path = $file_path COLLATE NOCASE
+                LIMIT 1;
+                """;
+            AddParameter(command, "$library_id", libraryId);
+            AddParameter(command, "$file_path", path);
+            using var reader = command.ExecuteReader();
+            if (reader.Read())
+            {
+                var record = ReadAssetDbRecord(reader);
+                found[record.Id] = record;
+            }
+        }
+
+        return found.Values.OrderBy(item => item.Id).ToList();
+    }
+
+    private static AssetDbRecord PickSurvivor(
+        SqliteConnection connection,
+        IReadOnlyList<AssetDbRecord> matches,
+        string primaryPath)
+    {
+        var byPrimary = matches.FirstOrDefault(item =>
+            string.Equals(item.CurrentPath, primaryPath, StringComparison.OrdinalIgnoreCase));
+        if (byPrimary is not null)
+        {
+            return byPrimary;
+        }
+
+        var described = matches.FirstOrDefault(item => HasDescription(connection, item.Id));
+        return described ?? matches.OrderBy(item => item.Id).First();
+    }
+
+    private Task MergeDuplicateAssetsAsync(
+        AssetDbRecord survivor,
+        IReadOnlyList<AssetDbRecord> losers,
+        CancellationToken ct)
+    {
+        if (losers.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return WriteQueue.EnqueueAsync(async token =>
+        {
+            await using var connection = await AssetDatabase.OpenConnectionAsync(token);
+            await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+
+            foreach (var loser in losers)
+            {
+                await using (var moveDesc = connection.CreateCommand())
+                {
+                    moveDesc.Transaction = transaction;
+                    moveDesc.CommandText = """
+                        UPDATE asset_descriptions
+                        SET asset_id = $survivor_id
+                        WHERE asset_id = $loser_id
+                          AND NOT EXISTS (
+                              SELECT 1 FROM asset_descriptions WHERE asset_id = $survivor_id);
+                        """;
+                    AddParameter(moveDesc, "$survivor_id", survivor.Id);
+                    AddParameter(moveDesc, "$loser_id", loser.Id);
+                    await moveDesc.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                await using (var moveVectors = connection.CreateCommand())
+                {
+                    moveVectors.Transaction = transaction;
+                    moveVectors.CommandText = """
+                        UPDATE asset_description_vectors
+                        SET asset_id = $survivor_id
+                        WHERE asset_id = $loser_id
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM asset_description_vectors AS existing
+                              WHERE existing.asset_id = $survivor_id
+                                AND existing.angle_type = asset_description_vectors.angle_type
+                                AND existing.embedding_model = asset_description_vectors.embedding_model);
+                        """;
+                    AddParameter(moveVectors, "$survivor_id", survivor.Id);
+                    AddParameter(moveVectors, "$loser_id", loser.Id);
+                    await moveVectors.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                await using (var copyTags = connection.CreateCommand())
+                {
+                    copyTags.Transaction = transaction;
+                    copyTags.CommandText = """
+                        UPDATE asset_metadata
+                        SET tags_json = (
+                                SELECT tags_json FROM asset_metadata WHERE asset_id = $loser_id)
+                        WHERE asset_id = $survivor_id
+                          AND tags_json IN ('[]', '')
+                          AND EXISTS (
+                              SELECT 1 FROM asset_metadata
+                              WHERE asset_id = $loser_id
+                                AND tags_json NOT IN ('[]', ''));
+                        """;
+                    AddParameter(copyTags, "$survivor_id", survivor.Id);
+                    AddParameter(copyTags, "$loser_id", loser.Id);
+                    await copyTags.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                await using (var deleteLoser = connection.CreateCommand())
+                {
+                    deleteLoser.Transaction = transaction;
+                    deleteLoser.CommandText = "DELETE FROM assets WHERE id = $loser_id;";
+                    AddParameter(deleteLoser, "$loser_id", loser.Id);
+                    await deleteLoser.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                Log.Information(
+                    "已合并图片分辨率变体: survivorId={SurvivorId}, loserId={LoserId}",
+                    survivor.Id,
+                    loser.Id);
+            }
+
+            await transaction.CommitAsync(token).ConfigureAwait(false);
+        }, ct).AsTask();
+    }
+
+    private Task<IReadOnlyList<AssetFileVariant>> ReplaceAssetFilesAsync(
+        long assetId,
+        IReadOnlyList<ImageVariantMember> members,
+        string primaryPath,
+        DateTimeOffset scanAt,
+        ScanHashStats stats,
+        CancellationToken ct)
+    {
+        var sourceMembers = members.Count > 0
+            ? members
+            : [new ImageVariantMember(
+                primaryPath,
+                Path.GetDirectoryName(primaryPath) ?? string.Empty,
+                Path.GetFileName(primaryPath),
+                ImageVariantGrouper.Parse(Path.GetFileName(primaryPath)).LogicalName,
+                ImageVariantGrouper.Parse(Path.GetFileName(primaryPath)).ScaleX,
+                ImageVariantGrouper.Parse(Path.GetFileName(primaryPath)).HasExplicitScale,
+                new FileInfo(primaryPath).Length)];
+
+        var variants = new List<AssetFileVariant>(sourceMembers.Count);
+        foreach (var member in sourceMembers)
+        {
+            var info = new FileInfo(member.FullPath);
+            if (!info.Exists)
+            {
+                continue;
+            }
+
+            var hash = ContentHasher.GetHash(member.FullPath, info, stats);
+            var dimensions = ImageDimensionReader.TryRead(member.FullPath);
+            variants.Add(new AssetFileVariant
+            {
+                FilePath = member.FullPath,
+                FileName = member.FileName,
+                ScaleX = member.ScaleX,
+                Width = dimensions?.Width,
+                Height = dimensions?.Height,
+                FileSize = info.Length,
+                IsPrimary = string.Equals(member.FullPath, primaryPath, StringComparison.OrdinalIgnoreCase)
+            });
+        }
+
+        if (variants.Count > 0)
+        {
+            var preferredPath = variants
+                .OrderByDescending(item => item.ScaleX)
+                .ThenByDescending(item => item.FileSize)
+                .First()
+                .FilePath;
+            variants = variants
+                .Select(item => new AssetFileVariant
+                {
+                    FilePath = item.FilePath,
+                    FileName = item.FileName,
+                    ScaleX = item.ScaleX,
+                    Width = item.Width,
+                    Height = item.Height,
+                    FileSize = item.FileSize,
+                    IsPrimary = item.IsPrimary,
+                    IsPreferredOpen = string.Equals(item.FilePath, preferredPath, StringComparison.OrdinalIgnoreCase)
+                })
+                .ToList();
+        }
+
+        if (variants.Count == 0)
+        {
+            return Task.FromResult<IReadOnlyList<AssetFileVariant>>(variants);
+        }
+
+        return WriteQueue.EnqueueAsync(async token =>
+        {
+            await using var connection = await AssetDatabase.OpenConnectionAsync(token);
+            if (!TableExists(connection, "asset_files"))
+            {
+                return (IReadOnlyList<AssetFileVariant>)variants;
+            }
+
+            await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+            await using (var delete = connection.CreateCommand())
+            {
+                delete.Transaction = transaction;
+                delete.CommandText = "DELETE FROM asset_files WHERE asset_id = $asset_id;";
+                AddParameter(delete, "$asset_id", assetId);
+                await delete.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            }
+
+            foreach (var variant in variants)
+            {
+                await using var insert = connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = """
+                    INSERT INTO asset_files (
+                        asset_id, file_path, file_name, scale_x, width, height,
+                        file_size, content_hash, modified_time_utc, is_primary, created_at, updated_at)
+                    VALUES (
+                        $asset_id, $file_path, $file_name, $scale_x, $width, $height,
+                        $file_size, $content_hash, $modified_time_utc, $is_primary, $created_at, $updated_at);
+                    """;
+                AddParameter(insert, "$asset_id", assetId);
+                AddParameter(insert, "$file_path", variant.FilePath);
+                AddParameter(insert, "$file_name", variant.FileName);
+                AddParameter(insert, "$scale_x", variant.ScaleX);
+                AddParameter(insert, "$width", variant.Width.HasValue ? variant.Width.Value : DBNull.Value);
+                AddParameter(insert, "$height", variant.Height.HasValue ? variant.Height.Value : DBNull.Value);
+                AddParameter(insert, "$file_size", variant.FileSize);
+                AddParameter(insert, "$content_hash", ContentHasher.GetHash(
+                    variant.FilePath, new FileInfo(variant.FilePath), stats));
+                AddParameter(insert, "$modified_time_utc", new FileInfo(variant.FilePath).LastWriteTimeUtc.ToString("O"));
+                AddParameter(insert, "$is_primary", variant.IsPrimary ? 1 : 0);
+                AddParameter(insert, "$created_at", scanAt.ToString("O"));
+                AddParameter(insert, "$updated_at", scanAt.ToString("O"));
+                await insert.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            }
+
+            await transaction.CommitAsync(token).ConfigureAwait(false);
+            return (IReadOnlyList<AssetFileVariant>)variants;
+        }, ct).AsTask();
+    }
+
     private AssetDbRecord? TryGetAssetByContentHash(
         SqliteConnection connection,
+        long libraryId,
         string contentHash,
         string currentPath)
     {
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT
-                id,
-                asset_uid,
-                library_id,
-                asset_name,
-                asset_type,
-                current_path,
-                content_hash,
-                observed_hash,
-                file_size,
-                modified_time_utc,
-                status,
-                created_at,
-                updated_at,
-                created_by,
-                uid_version
-            FROM assets
-            WHERE content_hash = $content_hash
-               OR observed_hash = $content_hash
-            ORDER BY updated_at DESC
-            LIMIT 1;
+        command.CommandText = $"""
+            {AssetSelectSql}
+            WHERE library_id = $library_id
+              AND (content_hash = $content_hash OR observed_hash = $content_hash)
+            ORDER BY updated_at DESC;
             """;
+        AddParameter(command, "$library_id", libraryId);
         AddParameter(command, "$content_hash", contentHash);
 
         using var reader = command.ExecuteReader();
-        if (!reader.Read())
+        AssetDbRecord? missingPathMatch = null;
+        while (reader.Read())
         {
-            return null;
+            var record = ReadAssetDbRecord(reader);
+            if (string.Equals(record.CurrentPath, currentPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return record;
+            }
+
+            // 同内容但路径不同：原文件还在视为独立副本；原文件没了视为移动/重命名。
+            // 有多条失踪路径时取最近更新的一条（查询已按 updated_at DESC）。
+            if (missingPathMatch is null && !File.Exists(record.CurrentPath))
+            {
+                missingPathMatch = record;
+            }
         }
 
-        var record = ReadAssetDbRecord(reader);
-        if (string.Equals(record.CurrentPath, currentPath, StringComparison.OrdinalIgnoreCase))
+        return missingPathMatch;
+    }
+
+    private static string PreserveManualVideoType(AssetDbRecord assetRecord, string scannedType)
+    {
+        if (IsVideoLikeType(assetRecord.AssetType)
+            && IsVideoLikeType(scannedType)
+            && !string.Equals(assetRecord.AssetType, scannedType, StringComparison.Ordinal))
         {
-            // 同路径同内容：正常幂等复用
-            return record;
+            return assetRecord.AssetType;
         }
 
-        // 命中记录是另一个路径（重复内容文件）。若该记录的原路径文件仍然存在，
-        // 说明是两个独立文件，不能共享 asset_uid（否则 current_path 每轮互相顶替、
-        // 扫描永不幂等），视为新文件返回 null 让其创建独立 uid；
-        // 仅当原路径文件已不存在（移动/重命名场景）才复用记录恢复关联。
-        return File.Exists(record.CurrentPath) ? null : record;
+        return scannedType;
+    }
+
+    private static string GenerateAssetUid() => $"asset_{Guid.NewGuid():N}";
+
+    /// <summary>
+    /// 扫描时清理本程序历史写入的 <c>*.uid</c> 侧写；无法确认来源则保留。
+    /// </summary>
+    private static void TryDeleteLegacyUidSidecar(string assetPath)
+    {
+        var sidecarPath = assetPath + ".uid";
+        if (!File.Exists(sidecarPath))
+        {
+            return;
+        }
+
+        var ownedBySystem = false;
+        try
+        {
+            var sidecarInfo = new FileInfo(sidecarPath);
+            if (sidecarInfo.Length is <= 0 or > MaxLegacyUidSidecarBytes)
+            {
+                return;
+            }
+
+            using var stream = File.Open(sidecarPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var document = JsonDocument.Parse(stream);
+            ownedBySystem = document.RootElement.TryGetProperty("createdBy", out var createdBy)
+                && createdBy.ValueKind == JsonValueKind.String
+                && string.Equals(createdBy.GetString(), SystemCreatedBy, StringComparison.Ordinal)
+                && document.RootElement.TryGetProperty("uid", out var uid)
+                && uid.ValueKind == JsonValueKind.String
+                && uid.GetString() is { } uidText
+                && uidText.StartsWith("asset_", StringComparison.Ordinal);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "跳过无法确认来源的遗留 uid 侧写: {SidecarPath}", sidecarPath);
+            return;
+        }
+
+        if (!ownedBySystem)
+        {
+            return;
+        }
+
+        try
+        {
+            File.Delete(sidecarPath);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "删除遗留 uid 侧写失败: {SidecarPath}", sidecarPath);
+        }
     }
 
     private static AssetDbRecord ReadAssetDbRecord(SqliteDataReader reader)
