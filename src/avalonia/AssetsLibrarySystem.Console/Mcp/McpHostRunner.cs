@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using AssetsLibrarySystem.Application.AgentTools;
 using AssetsLibrarySystem.ConsoleHost.AgentTools;
 using AssetsLibrarySystem.Application.Services.BackendLauncher;
+using AssetsLibrarySystem.Application.Services.Python;
 using Autofac;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -24,6 +25,11 @@ internal static class McpHostRunner
 
         try
         {
+            if (backend is PythonEngineService pythonEngine)
+            {
+                pythonEngine.PrepareForStdioTransport();
+            }
+
             var builder = Host.CreateApplicationBuilder();
             builder.Logging.ClearProviders();
             builder.Logging.AddConsole(options =>
@@ -57,7 +63,7 @@ internal static class McpHostRunner
         }
         finally
         {
-            if (backend.IsRunning)
+            if (backend.IsRunning || backend is PythonEngineService)
             {
                 await backend.StopAsync(CancellationToken.None).ConfigureAwait(false);
             }

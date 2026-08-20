@@ -29,7 +29,7 @@ public sealed class AgentBackendReadiness(IBackendLauncher backendLauncher) : IA
                 _startupTask = null;
             }
 
-            _startupTask ??= BackendLauncher.StartAsync(CancellationToken.None);
+            _startupTask ??= StartBackendAsync();
             startupTask = _startupTask;
         }
 
@@ -55,4 +55,11 @@ public sealed class AgentBackendReadiness(IBackendLauncher backendLauncher) : IA
             throw;
         }
     }
+
+    private Task StartBackendAsync() => Task.Factory.StartNew(
+            () => BackendLauncher.StartAsync(CancellationToken.None),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default)
+        .Unwrap();
 }

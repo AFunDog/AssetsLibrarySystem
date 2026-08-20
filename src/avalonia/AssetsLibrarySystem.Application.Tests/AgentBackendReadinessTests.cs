@@ -31,6 +31,7 @@ public sealed class AgentBackendReadinessTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
 
         var second = readiness.EnsureReadyAsync();
+        await backend.StartEntered.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(1, backend.StartCallCount);
         backend.CompleteStartup();
         await second;
@@ -48,6 +49,7 @@ public sealed class AgentBackendReadinessTests
             .Select(_ => readiness.EnsureReadyAsync())
             .ToArray();
 
+        await backend.StartEntered.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(1, backend.StartCallCount);
         backend.CompleteStartup();
         await Task.WhenAll(calls);
@@ -55,17 +57,36 @@ public sealed class AgentBackendReadinessTests
         Assert.Equal(1, backend.StartCallCount);
     }
 
+    [Fact]
+    public async Task EnsureReadyAsync_WhenLauncherBlocksBeforeReturning_DoesNotBlockCaller()
+    {
+        var backend = new SynchronouslyBlockingBackendLauncher();
+        var readiness = new AgentBackendReadiness(backend);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        var startup = readiness.EnsureReadyAsync();
+
+        Assert.True(
+            stopwatch.Elapsed < TimeSpan.FromMilliseconds(250),
+            $"EnsureReadyAsync 同步阻塞了调用线程 {stopwatch.ElapsedMilliseconds}ms。");
+        await startup;
+        Assert.True(backend.IsRunning);
+    }
+
     private sealed class GatedBackendLauncher : IBackendLauncher
     {
+        private readonly TaskCompletionSource _startEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _startup = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int StartCallCount { get; private set; }
         public bool IsRunning { get; private set; }
         public string BaseUrl => "in-process";
+        public Task StartEntered => _startEntered.Task;
 
         public async Task StartAsync(CancellationToken ct = default)
         {
             StartCallCount++;
+            _startEntered.TrySetResult();
             await _startup.Task.WaitAsync(ct);
             IsRunning = true;
         }
@@ -90,6 +111,27 @@ public sealed class AgentBackendReadinessTests
         public Task StartAsync(CancellationToken ct = default)
         {
             StartCallCount++;
+            IsRunning = true;
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken ct = default)
+        {
+            IsRunning = false;
+            return Task.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class SynchronouslyBlockingBackendLauncher : IBackendLauncher
+    {
+        public bool IsRunning { get; private set; }
+        public string BaseUrl => "in-process";
+
+        public Task StartAsync(CancellationToken ct = default)
+        {
+            Thread.Sleep(500);
             IsRunning = true;
             return Task.CompletedTask;
         }

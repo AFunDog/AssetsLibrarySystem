@@ -12,6 +12,7 @@ namespace AssetsLibrarySystem.Application.Services.Python;
 public sealed class PythonEngineService : IBackendLauncher, IDisposable
 {
     private IntPtr _threadState;
+    private bool _isRuntimeInitialized;
     private bool _isInitialized;
     private readonly object _lock = new();
 
@@ -19,7 +20,7 @@ public sealed class PythonEngineService : IBackendLauncher, IDisposable
     public string PythonDll { get; }
     public string BackendSourcePath { get; }
 
-    public bool IsRunning => _isInitialized;
+    public bool IsRunning => Volatile.Read(ref _isInitialized);
     public string BaseUrl => "in-process";
 
     public PythonEngineService(string backendSourcePath, string? pythonHome = null, string? pythonDll = null)
@@ -54,33 +55,63 @@ public sealed class PythonEngineService : IBackendLauncher, IDisposable
             if (_isInitialized)
                 return;
 
-            if (!File.Exists(PythonDll))
-                throw new InvalidOperationException($"Python DLL 不存在: {PythonDll}");
+            InitializeRuntimeCore();
 
-            if (!Directory.Exists(BackendSourcePath))
-                throw new InvalidOperationException($"Python 后端源码目录不存在: {BackendSourcePath}");
-
-            Log.Information(
-                "PythonEngine 初始化: pythonDll={PythonDll}, pythonHome={PythonHome}, backendSource={BackendSource}",
-                PythonDll, PythonHome, BackendSourcePath);
-
-            // 设置环境变量
-            SetupEnvironment();
-
-            // 设置 Python.NET 运行时
-            Runtime.PythonDLL = PythonDll;
-            PythonEngine.PythonHome = ResolveBasePython(PythonHome);
-            PythonEngine.PythonPath = BuildPythonPath();
-
-            PythonEngine.Initialize();
-            _threadState = PythonEngine.BeginAllowThreads();
-            _isInitialized = true;
-
-            // 导入 Python 后端模块
+            // 导入 Python 后端模块。只有全部成功后才发布就绪状态，
+            // 避免并发调用在模块仍未加载时误判后端可用。
             ImportBackendModules();
+            Volatile.Write(ref _isInitialized, true);
 
             Log.Information("PythonEngine 初始化完成");
         }
+    }
+
+    /// <summary>
+    /// 在 stdio transport 开始持续读取 stdin 前初始化 CPython 运行时，
+    /// 并预载会检查标准流状态的搜索客户端依赖，但不发起外部模型请求。
+    /// Windows 上 CPython 初始化会调整标准流模式；若与 MCP stdin 读取并发，
+    /// PythonEngine.Initialize 或这些依赖的首次导入可能一直等待到客户端关闭输入流。
+    /// </summary>
+    public void PrepareForStdioTransport()
+    {
+        lock (_lock)
+        {
+            InitializeRuntimeCore();
+            using (Py.GIL())
+            {
+                Py.Import("dashscope");
+                Py.Import("numpy");
+            }
+        }
+    }
+
+    private void InitializeRuntimeCore()
+    {
+        if (_isRuntimeInitialized)
+            return;
+
+        if (!File.Exists(PythonDll))
+            throw new InvalidOperationException($"Python DLL 不存在: {PythonDll}");
+
+        if (!Directory.Exists(BackendSourcePath))
+            throw new InvalidOperationException($"Python 后端源码目录不存在: {BackendSourcePath}");
+
+        Log.Information(
+            "PythonEngine 运行时初始化: pythonDll={PythonDll}, pythonHome={PythonHome}, backendSource={BackendSource}",
+            PythonDll, PythonHome, BackendSourcePath);
+
+        // 设置环境变量
+        SetupEnvironment();
+
+        // 设置 Python.NET 运行时
+        Runtime.PythonDLL = PythonDll;
+        PythonEngine.PythonHome = ResolveBasePython(PythonHome);
+        PythonEngine.PythonPath = BuildPythonPath();
+
+        PythonEngine.Initialize();
+        _threadState = PythonEngine.BeginAllowThreads();
+        _isRuntimeInitialized = true;
+        Log.Information("PythonEngine 运行时初始化完成");
     }
 
     public void Execute(Action action)
@@ -105,7 +136,7 @@ public sealed class PythonEngineService : IBackendLauncher, IDisposable
     {
         lock (_lock)
         {
-            if (!_isInitialized)
+            if (!_isRuntimeInitialized)
                 return;
 
             Log.Information("PythonEngine 开始关闭");
@@ -131,7 +162,8 @@ public sealed class PythonEngineService : IBackendLauncher, IDisposable
                 Log.Warning(ex, "PythonEngine.Shutdown 异常（已忽略）。");
             }
 
-            _isInitialized = false;
+            Volatile.Write(ref _isInitialized, false);
+            _isRuntimeInitialized = false;
             Log.Information("PythonEngine 关闭处理完成");
         }
     }
@@ -223,12 +255,12 @@ public sealed class PythonEngineService : IBackendLauncher, IDisposable
             dynamic sys = Py.Import("sys");
             sys.path.insert(0, BackendSourcePath);
 
-            // 验证核心模块可导入
+            // 只预加载检索必需的轻量模块。model_service 涉及媒体处理依赖，
+            // 应由 PythonModelService 在真正生成描述时按需导入。
             try
             {
                 Py.Import("app.core.config");
                 Py.Import("app.application.services.search_service");
-                Py.Import("app.application.services.model_service");
                 Log.Information("Python 后端模块导入成功");
             }
             catch (Exception ex)

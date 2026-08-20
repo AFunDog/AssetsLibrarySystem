@@ -95,7 +95,7 @@ dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- mcp
 dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- mcp --profile media
 ```
 
-MCP 返回带 `outputSchema` 的 `structuredContent`，业务失败带 `isError=true` 和稳定错误码。stdout 专供 JSON-RPC，日志在 stderr；服务先完成初始化与工具发现，Python 引擎在首次搜索时按需启动。
+MCP 返回带 `outputSchema` 的 `structuredContent`，业务失败带 `isError=true` 和稳定错误码。stdout 专供 JSON-RPC，日志在 stderr。Windows 下服务会在启动 stdio transport 前初始化 CPython 运行时并预载搜索客户端依赖，避免 Python.NET 或依赖导入与 JSON-RPC stdin 读取互相等待；搜索业务模块和外部模型请求仍在首次 `search_assets` 时按需启动，工具发现不会预先调用模型 API。
 
 建议先发布 Console，再从发布产物生成客户端配置，避免正式配置依赖 `dotnet run`：
 

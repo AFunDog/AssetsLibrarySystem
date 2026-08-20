@@ -109,7 +109,7 @@ dotnet run --project AssetsLibrarySystem.Console -- assets usage [--library <key
 
 `<key>` 可以是素材库 ID、名称或根路径。详细参数见 `--help`。
 
-MCP 默认使用只读 `retrieval` profile，并在首次 `search_assets` 时才启动 Python.NET；`initialize` 与 `tools/list` 不依赖模型后端预热。`media` profile 会额外暴露具有写文件副作用的 `extract_clip`。MCP 和 Function Calling 结果共用结构化契约，成功与失败均可机器读取。
+MCP 默认使用只读 `retrieval` profile。Windows 下会在 stdio transport 开始读取前初始化 Python.NET 运行时并预载搜索客户端依赖，避免 CPython 标准流初始化或依赖导入与 JSON-RPC stdin 读取互相等待；搜索业务模块和外部模型请求仍在首次 `search_assets` 时按需启动，`initialize` 与 `tools/list` 不会预先调用模型 API。`media` profile 会额外暴露具有写文件副作用的 `extract_clip`。MCP 和 Function Calling 结果共用结构化契约，成功与失败均可机器读取。
 
 ## 系统要求
 
