@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using AssetsLibrarySystem.Application.AgentTools;
@@ -69,7 +70,10 @@ public sealed class AgentConfigurationService
                 {
                     command = "dotnet",
                     args = new[] { assemblyPath, "mcp", "--profile", profile },
-                    env = new { DATA_ROOT = dataRoot }
+                    env = new Dictionary<string, string>
+                    {
+                        ["DATA_ROOT"] = dataRoot
+                    }
                 }
             }
         };

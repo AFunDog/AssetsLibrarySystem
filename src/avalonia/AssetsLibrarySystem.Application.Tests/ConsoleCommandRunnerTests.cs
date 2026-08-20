@@ -179,6 +179,37 @@ public sealed class ConsoleCommandRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task AgentsConfig_GenericPreservesDataRootEnvironmentVariableName()
+    {
+        var previousOut = Console.Out;
+        using var output = new StringWriter();
+        Console.SetOut(output);
+        try
+        {
+            var exitCode = await RunAsync(
+                "agents",
+                "config",
+                "--client",
+                "generic",
+                "--profile",
+                "retrieval");
+
+            Assert.Equal(0, exitCode);
+            using var document = JsonDocument.Parse(output.ToString());
+            var environment = document.RootElement
+                .GetProperty("mcpServers")
+                .GetProperty("assets_library_system")
+                .GetProperty("env");
+            Assert.Equal(_dataRoot, environment.GetProperty(DataRootVariable).GetString());
+            Assert.False(environment.TryGetProperty("datA_ROOT", out _));
+        }
+        finally
+        {
+            Console.SetOut(previousOut);
+        }
+    }
+
+    [Fact]
     public async Task LibrariesAdd_WithClipKind_RegistersClipLibrary()
     {
         var exitCode = await RunAsync("libraries", "add", _libraryPath, "--kind", "clip");

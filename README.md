@@ -85,28 +85,68 @@ README.md
 
 ### 1. MCP（推荐，常驻进程）
 
-```powershell
-dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- mcp
-```
+#### 5 分钟快速接入
 
-默认 `retrieval` profile 只提供只读工具 `search_assets` 和 `list_libraries`。需要把视频片段写入文件时，显式启用 `media` profile：
+开始前，先在桌面端完成以下准备：至少登记并扫描一个素材库，并对需要检索的素材生成描述和向量。真实检索还需要当前模型供应商的 API Key 与可用网络；仅列出素材库不调用模型。
 
-```powershell
-dotnet run --project src/avalonia/AssetsLibrarySystem.Console -- mcp --profile media
-```
-
-MCP 返回带 `outputSchema` 的 `structuredContent`，业务失败带 `isError=true` 和稳定错误码。stdout 专供 JSON-RPC，日志在 stderr。Windows 下服务会在启动 stdio transport 前初始化 CPython 运行时并预载搜索客户端依赖，避免 Python.NET 或依赖导入与 JSON-RPC stdin 读取互相等待；搜索业务模块和外部模型请求仍在首次 `search_assets` 时按需启动，工具发现不会预先调用模型 API。
-
-建议先发布 Console，再从发布产物生成客户端配置，避免正式配置依赖 `dotnet run`：
+在仓库根目录打开 PowerShell，发布 Console 并记录实际 DLL 路径：
 
 ```powershell
 dotnet publish src/avalonia/AssetsLibrarySystem.Console -c Release
-dotnet src/avalonia/AssetsLibrarySystem.Console/bin/Release/net10.0/publish/AssetsLibrarySystem.Console.dll agents doctor --json
-dotnet src/avalonia/AssetsLibrarySystem.Console/bin/Release/net10.0/publish/AssetsLibrarySystem.Console.dll agents config --client codex --profile retrieval
-dotnet src/avalonia/AssetsLibrarySystem.Console/bin/Release/net10.0/publish/AssetsLibrarySystem.Console.dll agents config --client cursor --profile retrieval
+$mcpDll = (Resolve-Path "src/avalonia/AssetsLibrarySystem.Console/bin/Release/net10.0/publish/AssetsLibrarySystem.Console.dll").Path
 ```
 
-`agents config` 支持 `generic`、`cursor`、`claude-desktop` 和 `codex`，只打印配置片段，不修改客户端配置文件。Codex 输出可放入 `~/.codex/config.toml` 或可信项目的 `.codex/config.toml`；其余客户端输出 `mcpServers` JSON。
+先运行接入检查。只有 `status` 为 `ready` 时再继续；`required: true` 的失败项必须修复，`ffmpeg` 等可选项不影响只读素材检索。
+
+```powershell
+dotnet $mcpDll agents doctor --json
+```
+
+按客户端生成配置。命令只向终端打印配置，不会修改客户端文件：
+
+```powershell
+dotnet $mcpDll agents config --client codex --profile retrieval
+dotnet $mcpDll agents config --client cursor --profile retrieval
+dotnet $mcpDll agents config --client claude-desktop --profile retrieval
+dotnet $mcpDll agents config --client generic --profile retrieval
+```
+
+只需运行与自己客户端对应的一条：
+
+- Codex 输出为 TOML。将完整片段合并到用户级 `~/.codex/config.toml`，或可信项目的 `.codex/config.toml`。本机 ChatGPT 桌面端、Codex CLI 和 IDE 扩展共享同一份 Codex MCP 配置。
+- Cursor、Claude Desktop 和 generic 输出为 `mcpServers` JSON。将 `assets_library_system` 节点合并进客户端现有配置；已有其他服务器时不要直接覆盖整个文件。
+- 配置中的 DLL 与数据目录均为生成时的绝对路径。移动仓库、切换发布目录或更新程序后，应重新发布并重新生成配置。
+
+保存配置并重启客户端，然后依次向智能体发送以下验证请求：
+
+1. “列出当前所有素材库。”——应调用 `list_libraries`，且不需要模型 API。
+2. “查找适合作为黄昏室内背景的图片，返回 3 个候选。”——应调用 `search_assets`，结果应包含 `path` 与优先打开的 `openPath`。
+3. 检查返回路径能否在 MCP 所在 Windows 主机访问。这里返回的是本机路径，不是可供云端智能体直接下载的 URL。
+
+默认 `retrieval` profile 只暴露只读工具 `search_assets` 和 `list_libraries`，适合作为智能体的日常素材检索配置。需要让智能体把视频片段写入文件时，才显式改用 `media` profile；它会额外暴露 `extract_clip`：
+
+```powershell
+dotnet $mcpDll agents config --client codex --profile media
+```
+
+也可以不接入客户端，直接在终端启动 MCP 服务器做协议调试：
+
+```powershell
+dotnet $mcpDll mcp --profile retrieval
+```
+
+MCP 返回带 `outputSchema` 的 `structuredContent`，业务失败带 `isError=true` 和稳定错误码。stdout 专供 JSON-RPC，日志在 stderr。Windows 下服务会在启动 stdio transport 前初始化 CPython 运行时并预载搜索客户端依赖，避免 Python.NET 或依赖导入与 JSON-RPC stdin 读取互相等待；搜索业务模块和外部模型请求仍在首次 `search_assets` 时按需启动，工具发现不会预先调用模型 API。生成的 Codex 配置把启动超时设为 10 秒、工具调用超时设为 120 秒，以容纳首次搜索的模型与索引初始化。
+
+常见问题：
+
+| 现象 | 处理方式 |
+| --- | --- |
+| `agents doctor` 不是 `ready` | 按输出修复所有 `required: true` 项，再重新生成配置。 |
+| 客户端看不到工具 | 确认已保存生成片段、DLL 绝对路径仍存在，并完全重启客户端。 |
+| `search_assets` 首次调用较慢 | 首次搜索会启动搜索模块并请求外部模型；保留生成配置中的 120 秒工具超时。 |
+| 返回 `backend_unavailable` | 检查模型 API Key、供应商配置和网络，再运行 `agents doctor --json`。 |
+| 智能体无法打开结果路径 | MCP 返回服务主机的本地路径；云端客户端需要额外的文件传输机制。 |
+| 更新代码后仍是旧行为 | 重新执行 `dotnet publish`，确认配置指向该发布产物，再重启客户端。 |
 
 ### 2. Function Calling schema
 
